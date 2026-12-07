@@ -177,6 +177,12 @@ def x_alignment(pPr):
     return _JC_MAP.get(jc.get(qn("w:val")), _MISS)
 
 
+def x_page_break_before(pPr):
+    """提取段前分页状态，保留显式的 false。"""
+    value = pPr.pageBreakBefore_val
+    return _MISS if value is None else value
+
+
 def _spacing_lines(pPr, which: str):
     """从 pPr/spacing 提取段前/段后间距（行数）；autospacing 返回 None，未设置返回 _MISS。"""
     spacing = pPr.find(qn("w:spacing"))
