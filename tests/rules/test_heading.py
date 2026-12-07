@@ -2,6 +2,7 @@
 rules 模块测试 —— 聚焦真实行为验证，无填充。
 """
 
+from io import BytesIO
 from unittest.mock import patch
 
 import pytest
@@ -123,6 +124,52 @@ class TestHeadingLevel1NodeBase:
         with patch.object(node, "add_comment") as mock_comment:
             node.apply_format(doc)
         mock_comment.assert_not_called()
+
+    def test_opt_in_page_break_precedes_only_the_configured_heading(self, doc):
+        doc.add_paragraph("正文")
+        chapter = doc.add_paragraph("第二章 研究方法")
+        section = doc.add_paragraph("2.1 数据来源")
+        config = {"headings": {"level_1": {"page_break_before": True}}}
+        chapter_node = HeadingLevel1Node(value=chapter, level=1, paragraph=chapter)
+        section_node = HeadingLevel2Node(value=section, level=2, paragraph=section)
+        for node in (chapter_node, section_node):
+            node.load_config(config)
+            node.apply_format(doc)
+        chapter_node.apply_format(doc)
+
+        output = BytesIO()
+        doc.save(output)
+        output.seek(0)
+        paragraphs = Document(output).paragraphs
+        assert len(paragraphs) == 3
+        assert paragraphs[0].paragraph_format.page_break_before is None
+        assert paragraphs[1].paragraph_format.page_break_before is True
+        assert paragraphs[2].paragraph_format.page_break_before is None
+
+    def test_page_break_is_checked_and_can_override_the_style(self, doc):
+        doc.styles["Heading 1"].paragraph_format.page_break_before = True
+        chapter = doc.add_paragraph("第三章 实验结果", style="Heading 1")
+        node = HeadingLevel1Node(value=chapter, level=1, paragraph=chapter)
+        node.load_config({"headings": {"level_1": {"page_break_before": False}}})
+
+        with patch.object(node, "add_comment") as comments:
+            node.check_format(doc)
+        assert any("段前分页" in call.kwargs["text"] for call in comments.call_args_list)
+        assert chapter.paragraph_format.page_break_before is None
+
+        node.apply_format(doc)
+        assert chapter.paragraph_format.page_break_before is False
+
+    def test_page_break_is_checked_after_changing_the_paragraph_style(self, doc):
+        doc.styles["Heading 2"].paragraph_format.page_break_before = True
+        chapter = doc.add_paragraph("第四章 讨论", style="Heading 2")
+        node = HeadingLevel1Node(value=chapter, level=1, paragraph=chapter)
+        node.load_config({"headings": {"level_1": {"page_break_before": True}}})
+
+        node.apply_format(doc)
+
+        assert chapter.style.name == "Heading 1"
+        assert chapter.paragraph_format.page_break_before is True
 
     def test_check_returns_issues_list(self, root_config):
         """返回值应为包含 issue 字典的列表。"""
