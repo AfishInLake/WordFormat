@@ -35,6 +35,7 @@ global_format: &global_format
 | 段落 | `left/right_indent` | "0字符" "2字符" "20磅" |
 | 段落 | `first_line_indent` | 正值=首行缩进，负值=悬挂缩进 |
 | 段落 | `builtin_style_name` | 正文 / Heading 1/2/3 / 题注 |
+| 段落 | `page_break_before` | true=段前分页，false=强制不分页，null=不检查（默认） |
 | 字符 | `chinese_font_name` | 宋体 / 黑体 / 楷体 / 仿宋 |
 | 字符 | `english_font_name` | Times New Roman / Arial |
 | 字符 | `font_size` | 三号 / 小三 / 四号 / 小四 / 五号 / 12 / 14 |
@@ -137,6 +138,7 @@ rules:
 | `line_spacing/line_spacing_rule` | bool | true |
 | `left/right/first_line_indent` | bool | true |
 | `builtin_style_name` | bool | false |
+| `page_break_before` | bool | true |
 | `font_size` | bool | true |
 | `font_name_cn/font_name_en` | bool | false |
 | `font_color` | bool | false |
