@@ -126,6 +126,7 @@ class TestHeadingLevel1NodeBase:
         mock_comment.assert_not_called()
 
     def test_opt_in_page_break_precedes_only_the_configured_heading(self, doc):
+        """配置 page_break_before=true 后，只为一级标题设置段前分页。"""
         doc.add_paragraph("正文")
         chapter = doc.add_paragraph("第二章 研究方法")
         section = doc.add_paragraph("2.1 数据来源")
@@ -147,6 +148,7 @@ class TestHeadingLevel1NodeBase:
         assert paragraphs[2].paragraph_format.page_break_before is None
 
     def test_page_break_is_checked_and_can_override_the_style(self, doc):
+        """样式继承 true 时，check 报告差异，apply 在段落层写 false 覆盖。"""
         doc.styles["Heading 1"].paragraph_format.page_break_before = True
         chapter = doc.add_paragraph("第三章 实验结果", style="Heading 1")
         node = HeadingLevel1Node(value=chapter, level=1, paragraph=chapter)
@@ -154,13 +156,16 @@ class TestHeadingLevel1NodeBase:
 
         with patch.object(node, "add_comment") as comments:
             node.check_format(doc)
-        assert any("段前分页" in call.kwargs["text"] for call in comments.call_args_list)
+        assert any(
+            "段前分页" in call.kwargs["text"] for call in comments.call_args_list
+        )
         assert chapter.paragraph_format.page_break_before is None
 
         node.apply_format(doc)
         assert chapter.paragraph_format.page_break_before is False
 
     def test_page_break_is_checked_after_changing_the_paragraph_style(self, doc):
+        """换内置样式后重新判定段前分页，避免先写值被样式切换覆盖。"""
         doc.styles["Heading 2"].paragraph_format.page_break_before = True
         chapter = doc.add_paragraph("第四章 讨论", style="Heading 2")
         node = HeadingLevel1Node(value=chapter, level=1, paragraph=chapter)
@@ -370,6 +375,7 @@ class TestHeadingLevelNodes:
         run = p.add_run("第一章 绪论")
         node.paragraph = p
         node.check_format(doc)  # 通过 RULES handler 执行格式检查
+        assert run.text == "第一章 绪论"  # check 模式不改写正文
 
 
 # ==================== (o) set_style.py 额外覆盖测试 ====================

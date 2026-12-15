@@ -5,15 +5,20 @@
 import re
 from abc import abstractmethod
 from enum import Enum
-from typing import Callable, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple, cast
 
 import webcolors
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.shared import Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from loguru import logger
 
+from wordformat.style.defaults import (
+    FIRST_LINE_INDENT_TOLERANCE_CHARS,
+    INDENT_TOLERANCE_CHARS,
+)
 from wordformat.style.reader import (
     GetIndent,
     paragraph_get_alignment,
@@ -38,6 +43,8 @@ class UnitEnumMeta(type):
     """
     枚举元类：解析Meta类中的单位函数，绑定到枚举类
     """
+
+    _meta_funcs: dict[str, Any] = {}
 
     def __new__(cls, name: str, bases: tuple, attrs: dict):
         # 1. 收集父类已有的 _meta_funcs
@@ -71,13 +78,21 @@ class UnitLabelEnum(metaclass=UnitEnumMeta):
     """
 
     _LABEL_MAP = {}
+    _meta_funcs: dict[str, Any] = {}
+    value: Any
+    original_unit: str | None
+    unit_ch: str | None
+    _rel_value: Any
+    _rel_unit: str | None
+    extract_unit_result: Any
 
     @classmethod
     def _missing_(cls, value):
         """处理非预定义枚举值（如自定义样式名、任意字体名）。"""
         member = object.__new__(cls)
-        member._name_ = str(value)
-        member._value_ = value
+        member_any = cast("Any", member)
+        member_any._name_ = str(value)
+        member_any._value_ = value
         member.__init__(value)
         return member
 
@@ -147,6 +162,8 @@ class UnitLabelEnum(metaclass=UnitEnumMeta):
         Returns:
             function 返回一个可迭代对象，由 format 调用
         """
+        if self._rel_unit is None:
+            return None
         return self._meta_funcs.get(self._rel_unit, None)
 
     def format(self, docx_obj: Paragraph | Run, **kwargs):
@@ -317,6 +334,10 @@ class FontColor(UnitLabelEnum):
     @property
     def rel_value(self):
         return self._parse_color(self.value)
+
+    @rel_value.setter
+    def rel_value(self, value):
+        self._rel_value = value
 
     @staticmethod
     def _is_hex(color_spec: str) -> bool:
@@ -589,9 +610,9 @@ class Indent(UnitLabelEnum):
     def __eq__(self, other):
         # WPS 常用 0.25/0.26 字符的微调量补偿标点，视觉上等同 0
         if isinstance(other, Indent) and isinstance(self.rel_value, (int, float)):
-            return abs(self.rel_value - other.rel_value) <= 0.5
+            return abs(self.rel_value - other.rel_value) <= INDENT_TOLERANCE_CHARS
         if isinstance(other, (int, float)) and isinstance(self.rel_value, (int, float)):
-            return abs(self.rel_value - other) <= 0.5
+            return abs(self.rel_value - other) <= INDENT_TOLERANCE_CHARS
         return super().__eq__(other)
 
     def __hash__(self):
@@ -645,11 +666,14 @@ class FirstLineIndent(UnitLabelEnum):
         return None
 
     def __eq__(self, other):
-        # 字符单位换算受字号影响（2字符在五号/小四下得到 1.8~2.2），容差 0.3 字符
+        # 字符单位换算受字号影响（2字符在五号/小四下得到 1.8~2.2），带容差
         if isinstance(other, FirstLineIndent):
-            return abs(self.rel_value - other.rel_value) <= 0.3
+            return (
+                abs(self.rel_value - other.rel_value)
+                <= FIRST_LINE_INDENT_TOLERANCE_CHARS
+            )
         if isinstance(other, (int, float)):
-            return abs(self.rel_value - other) <= 0.3
+            return abs(self.rel_value - other) <= FIRST_LINE_INDENT_TOLERANCE_CHARS
         return super().__eq__(other)
 
     def __hash__(self):
@@ -729,7 +753,7 @@ class BuiltInStyle(UnitLabelEnum):
             docx_obj.style = style_name
         except KeyError:
             # 样式不存在，创建新样式
-            doc = docx_obj.part.document
+            doc = cast("Any", docx_obj.part).document
             ensure_style_exists(doc, style_name)
             docx_obj.style = style_name
 
@@ -758,25 +782,22 @@ class BuiltInStyle(UnitLabelEnum):
         return hash(_canonical_style_name(self.value))
 
 
-# 内置样式名称到基础样式的映射，用于创建新样式时指定基础样式
-_BUILTIN_STYLE_BASE_MAP = {
-    "Heading 1": "Normal",
-    "Heading 2": "Normal",
-    "Heading 3": "Normal",
-    "Heading 4": "Normal",
-    "Normal": None,
-    "Title": "Normal",
-    "Subtitle": "Normal",
-    "Caption": "Normal",
-    "List Paragraph": "Normal",
+# 内置样式元数据：样式名 → (基础样式, outlineLvl)；单一数据源，
+# 基础样式表与大纲级别表均由本表派生，避免两份映射漏改。
+_BUILTIN_STYLE_META: dict[str, tuple[str | None, int | None]] = {
+    "Heading 1": ("Normal", 0),
+    "Heading 2": ("Normal", 1),
+    "Heading 3": ("Normal", 2),
+    "Heading 4": ("Normal", 3),
+    "Normal": (None, None),
+    "Title": ("Normal", None),
+    "Subtitle": ("Normal", None),
+    "Caption": ("Normal", None),
+    "List Paragraph": ("Normal", None),
 }
-
-# 内置样式名称到 outlineLvl 的映射（标题样式需要设置大纲级别）
+_BUILTIN_STYLE_BASE_MAP = {name: meta[0] for name, meta in _BUILTIN_STYLE_META.items()}
 _BUILTIN_STYLE_OUTLINE_LVL = {
-    "Heading 1": 0,
-    "Heading 2": 1,
-    "Heading 3": 2,
-    "Heading 4": 3,
+    name: meta[1] for name, meta in _BUILTIN_STYLE_META.items() if meta[1] is not None
 }
 
 
@@ -799,7 +820,7 @@ def ensure_style_exists(doc, style_name: str):
             base_style = doc.styles[base_style_name]
         else:
             base_style = None
-        new_style = doc.styles.add_style(style_name, 1)  # WD_STYLE_TYPE.PARAGRAPH = 1
+        new_style = doc.styles.add_style(style_name, WD_STYLE_TYPE.PARAGRAPH)
         if base_style:
             new_style.base_style = base_style
 

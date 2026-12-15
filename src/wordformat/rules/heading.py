@@ -3,6 +3,7 @@
 # @Author  : afish
 # @File    : heading.py
 
+from wordformat.categories import Category
 from wordformat.config.dotdict import BASE_FORMAT, deep_merge
 from wordformat.rules.node import FormatNode
 from wordformat.structure.registry import register
@@ -15,7 +16,7 @@ class _HeadingChecks:
         return {"first_line_indent"}
 
 
-@register("heading_level_1", level=1)
+@register(Category.HEADING_LEVEL_1, level=1)
 class HeadingLevel1Node(_HeadingChecks, FormatNode):
     """一级标题节点"""
 
@@ -32,6 +33,7 @@ class HeadingLevel1Node(_HeadingChecks, FormatNode):
                 "first_line_indent": "0字符",
                 "line_spacingrule": ["1.5倍行距", "固定值"],
                 "builtin_style_name": "Heading 1",
+                # 段前分页：true=分页，false=强制不分页，null=不检查不修改（默认）
                 "page_break_before": None,
             },
             "font": {
@@ -44,7 +46,7 @@ class HeadingLevel1Node(_HeadingChecks, FormatNode):
     )
 
 
-@register("heading_level_2", level=2)
+@register(Category.HEADING_LEVEL_2, level=2)
 class HeadingLevel2Node(_HeadingChecks, FormatNode):
     """二级标题节点"""
 
@@ -71,7 +73,7 @@ class HeadingLevel2Node(_HeadingChecks, FormatNode):
     )
 
 
-@register("heading_level_3", level=3)
+@register(Category.HEADING_LEVEL_3, level=3)
 class HeadingLevel3Node(_HeadingChecks, FormatNode):
     """三级标题节点"""
 

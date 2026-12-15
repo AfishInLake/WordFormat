@@ -10,8 +10,9 @@
 """
 
 import json
+import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import numpy as np
 from loguru import logger
@@ -22,15 +23,22 @@ from wordformat.settings import (
     ONNX_INTRA_OP_THREADS,
 )
 
+if TYPE_CHECKING:
+    from importlib.abc import Traversable
+
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+
 # ===== 全局缓存（懒加载，初始为 None）=====
-_tokenizer: Optional["Tokenizer"] = None  # noqa: F821
-_ort_sess: Optional["ort.InferenceSession"] = None  # noqa: F821
+_tokenizer: Optional["Tokenizer"] = None
+_ort_sess: Optional["ort.InferenceSession"] = None
 _id2label: Optional[Dict[int, str]] = None
 _model_info: Optional[dict] = None
+_model_lock = threading.Lock()
 MAX_LENGTH = 128
 
 
-def _get_model_dir(domain: str = "thesis"):
+def _get_model_dir(domain: str = "thesis") -> "Traversable":
     """解析模型目录：领域包内 model/ 子目录优先（约定优于配置），
     回退默认 data/model（论文模型沿用现有路径）。
     尚未被 _load_model 使用（推理侧仍为单模型全局缓存）；首个带独立模型的
@@ -44,7 +52,7 @@ def _get_model_dir(domain: str = "thesis"):
     return files("wordformat.data.model")
 
 
-def _domain_model_dir(domain: str) -> Optional[object]:
+def _domain_model_dir(domain: str) -> "Traversable | None":
     """按领域解析模型目录：领域包内 model/ 子目录（含 model_info.json 才算）。
 
     新领域只需要在 domains/<name>/model/ 下放置模型文件与元数据，
@@ -70,7 +78,7 @@ def _read_model_info(domain: str) -> Optional[dict]:
     if local is None:
         return None
     try:
-        with open(local.joinpath("model_info.json"), encoding="utf-8") as f:
+        with open(str(local.joinpath("model_info.json")), encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return None
@@ -97,27 +105,39 @@ def _get_best_onnx_providers() -> List[str]:
 
 
 def _load_model() -> None:
-    """首次调用时加载模型/词表/标签表（后续调用直接复用全局缓存）。"""
+    """首次调用时加载模型/词表/标签表（后续调用直接复用全局缓存）。
+
+    加锁 + 双重检查：多线程同时首调用时只加载一次，不会拿到半初始化状态。
+    """
     global _tokenizer, _ort_sess, _id2label, _model_info, MAX_LENGTH
     if _ort_sess is not None:
         return
+    with _model_lock:
+        if _ort_sess is not None:
+            return
+        _load_model_locked()
 
+
+def _load_model_locked() -> None:
+    """实际加载逻辑，仅在持有 _model_lock 时调用。"""
+    global _tokenizer, _ort_sess, _id2label, _model_info, MAX_LENGTH
     import onnxruntime as ort
     from tokenizers import Tokenizer
 
     model_dir = _get_model_dir()
-    with open(model_dir.joinpath("model_info.json"), encoding="utf-8") as f:
-        _model_info = json.load(f)
+    with open(str(model_dir.joinpath("model_info.json")), encoding="utf-8") as f:
+        info = json.load(f)
+    _model_info = info
 
-    onnx_name = _model_info.get("onnx") or _model_info["fp32_onnx"]
+    onnx_name = info.get("onnx") or info["fp32_onnx"]
     onnx_path = str(model_dir.joinpath(onnx_name))
     logger.info(
         f"首次调用，正在加载模型：{onnx_path} "
-        f"(base={_model_info.get('base_model')}, quantized={_model_info.get('quantized')})"
+        f"(base={info.get('base_model')}, quantized={info.get('quantized')})"
     )
 
     _tokenizer = Tokenizer.from_file(str(model_dir.joinpath("tokenizer.json")))
-    MAX_LENGTH = int(_model_info.get("max_length", 128))
+    MAX_LENGTH = int(info.get("max_length", 128))
 
     ort_options = ort.SessionOptions()
     ort_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -141,7 +161,7 @@ def _load_model() -> None:
             onnx_path, sess_options=ort_options, providers=["CPUExecutionProvider"]
         )
 
-    with open(model_dir.joinpath("id2label.json"), encoding="utf-8") as f:
+    with open(str(model_dir.joinpath("id2label.json")), encoding="utf-8") as f:
         _id2label = {int(k): v for k, v in json.load(f).items()}
 
 
@@ -174,9 +194,18 @@ def _encode_batch(texts: List[str]) -> Tuple[np.ndarray, np.ndarray]:
     batch_attention_mask = np.zeros((batch_size, MAX_LENGTH), dtype=np.int64)
     for idx, text in enumerate(texts):
         encoded = _tokenizer.encode(text, add_special_tokens=True)  # type: ignore[misc]
-        seq_len = min(len(encoded.ids), MAX_LENGTH)
-        batch_input_ids[idx, :seq_len] = encoded.ids[:seq_len]
-        batch_attention_mask[idx, :seq_len] = encoded.attention_mask[:seq_len]
+        ids = encoded.ids
+        mask = encoded.attention_mask
+        # 硬切片会把尾部 [SEP] 一起切掉，与训练侧 HF
+        # truncation=True（保特殊 token：[CLS]+内容+[SEP]）不一致，
+        # 超长样本输入分布漂移会静默劣化分类精度——截断时补回 [SEP]
+        if len(ids) > MAX_LENGTH:
+            sep_id = _tokenizer.token_to_id("[SEP]")  # type: ignore[union-attr]
+            ids = ids[: MAX_LENGTH - 1] + ([sep_id] if sep_id is not None else [])
+            mask = mask[: len(ids)]
+        seq_len = min(len(ids), MAX_LENGTH)
+        batch_input_ids[idx, :seq_len] = ids[:seq_len]
+        batch_attention_mask[idx, :seq_len] = mask[:seq_len]
     return batch_input_ids, batch_attention_mask
 
 
@@ -184,26 +213,27 @@ def onnx_single_infer(text: str, prev_label: Optional[str] = None) -> dict:
     """单条推理。prev_label 为上一段预测标签（跨调用维护可串成状态链）。"""
     if _ort_sess is None:
         _load_model()
-    assert _ort_sess is not None
-    assert _id2label is not None
+    if _ort_sess is None or _id2label is None:
+        raise RuntimeError("ONNX 模型未加载：请确认模型文件存在后重试")
 
     input_ids, attention_mask = _encode_batch([_prompt(prev_label, text)])
     onnx_input = {"input_ids": input_ids, "attention_mask": attention_mask}
 
-    try:
-        start = time.time()
-        logits = _ort_sess.run(["logits"], onnx_input)[0]
-        logger.debug(f"单条推理耗时：{time.time() - start:.4f}s")
-    except Exception as e:
-        logger.error(f"单条推理失败：{e}")
-        return {"label": "", "score": 0.0}
+    # 失败不吞成空标签静默续跑：抛出由调用方（批量降级链/接口层）统一处理，
+    # 避免空标签漂到下游 create_node 才报错、错误点远离真实故障点
+    start = time.time()
+    logits = _ort_sess.run(["logits"], onnx_input)[0]
+    logger.debug(f"单条推理耗时：{time.time() - start:.4f}s")
 
     logits = logits[0]
     logits -= np.max(logits)
     probs = np.exp(logits) / np.sum(np.exp(logits))
     pred_id = int(np.argmax(probs))
 
-    return {"label": _id2label[pred_id], "score": round(float(probs[pred_id]), 4)}
+    label = _id2label.get(pred_id, "")
+    if not label:
+        logger.warning(f"预测 id 不在标签表：{pred_id}")
+    return {"label": label, "score": round(float(probs[pred_id]), 4)}
 
 
 def onnx_batch_infer(
@@ -217,8 +247,8 @@ def onnx_batch_infer(
         return [], prev_label
     if _ort_sess is None:
         _load_model()
-    assert _ort_sess is not None
-    assert _id2label is not None
+    if _ort_sess is None or _id2label is None:
+        raise RuntimeError("ONNX 模型未加载：请确认模型文件存在后重试")
 
     batch_size = len(texts)
     prompts = [_prompt(prev_label, t) for t in texts]

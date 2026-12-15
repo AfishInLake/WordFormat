@@ -9,12 +9,15 @@
 不再各自手写样式回退，避免漏掉继承链。新增属性只需在 inheritance.py 加一个提取器。
 """
 
+from typing import Any
+
 from docx.enum.text import WD_LINE_SPACING
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from loguru import logger
 
+from wordformat.style.defaults import IndentSide, resolve_indent_side
 from wordformat.style.inheritance import (
     StyleResolver,
     x_alignment,
@@ -40,7 +43,7 @@ def _real_elem(obj) -> bool:
     return isinstance(getattr(obj, "_element", None), BaseOxmlElement)
 
 
-def _para(paragraph, extractor, default=None):
+def _para(paragraph, extractor, default=None) -> Any:
     """沿继承链解析段落属性，无效段落/Mock 返回 default，异常降级同 default。"""
     if not _real_elem(paragraph):
         return default
@@ -53,7 +56,7 @@ def _para(paragraph, extractor, default=None):
         return default
 
 
-def _run(run, extractor, default=None):
+def _run(run, extractor, default=None) -> Any:
     """沿继承链解析 run 字符属性，无效 run/Mock 返回 default，异常降级同 default。"""
     if not _real_elem(run):
         return default
@@ -64,7 +67,7 @@ def _run(run, extractor, default=None):
         return default
 
 
-def _run_font(run, extractor):
+def _run_font(run, extractor) -> Any:
     """沿继承链解析 run 字体名（含主题字体兑现），无效/异常返回 None。"""
     if not _real_elem(run):
         return None
@@ -136,7 +139,7 @@ def paragraph_get_builtin_style_name(paragraph: Paragraph) -> str:
     style = paragraph.style
     if style is None:
         return ""
-    return style.name.lower()
+    return (style.name or "").lower()
 
 
 # ── 字符级 ────────────────────────────────────────────────────────
@@ -184,11 +187,11 @@ class GetIndent:
     """段落左/右缩进（单位：字符），沿继承链解析。"""
 
     @staticmethod
-    def line_indent(paragraph: Paragraph, indent_type: str = "left") -> float | None:
-        if indent_type not in ("left", "right"):
-            logger.error("indent_type 必须是 'left' 或 'right'")
-            raise ValueError("indent_type 必须是 'left' 或 'right'")
-        extractor = x_left_indent if indent_type == "left" else x_right_indent
+    def line_indent(
+        paragraph: Paragraph, indent_type: str | IndentSide = IndentSide.LEFT
+    ) -> float | None:
+        side = resolve_indent_side(indent_type)
+        extractor = x_left_indent if side is IndentSide.LEFT else x_right_indent
         val = _para(paragraph, extractor, None)
         if val is None:
             return None
@@ -196,8 +199,8 @@ class GetIndent:
 
     @staticmethod
     def left_indent(paragraph: Paragraph) -> float | None:
-        return GetIndent.line_indent(paragraph, "left")
+        return GetIndent.line_indent(paragraph, IndentSide.LEFT)
 
     @staticmethod
     def right_indent(paragraph: Paragraph) -> float | None:
-        return GetIndent.line_indent(paragraph, "right")
+        return GetIndent.line_indent(paragraph, IndentSide.RIGHT)

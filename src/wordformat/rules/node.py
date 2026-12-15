@@ -15,6 +15,18 @@ from wordformat.config.dotdict import DotDict, deep_merge, flatten_style_config
 # 字符格式化中可被内容级强调保护的属性
 _EMPHASIS_DIFF_TYPES = ("bold", "italic", "underline")
 
+# 承载图片/对象的 run：改写文字时不能碰，否则 run.text 赋值会清掉 w:drawing 等子元素
+_MEDIA_RUN_XPATH = ".//w:drawing | .//w:pict | .//w:object"
+
+
+def run_has_media(run: Run) -> bool:
+    """run 是否承载图片/对象（改写 text 会连带清掉这些子元素）。"""
+    return bool(run._r.xpath(_MEDIA_RUN_XPATH))
+
+
+# 兼容内部旧名
+_run_has_media = run_has_media
+
 
 class TreeNode:
     """树的节点类"""
@@ -95,12 +107,12 @@ class FormatNode(TreeNode):
         self,
         value,
         level: int | float,
-        paragraph: Paragraph = None,
-        expected_rule: dict[str, Any] = None,
+        paragraph: Paragraph | None = None,
+        expected_rule: dict[str, Any] | None = None,
     ):
         super().__init__(value=value)
         self.level: int | float = level
-        self.paragraph: Paragraph = paragraph
+        self.paragraph: Paragraph | None = paragraph
         self.expected_rule = expected_rule
         self._comment_texts: list[tuple] = []
         # 行内强调（粗体/斜体/代码/链接）保护：由 DocumentCreationStage 标记，
@@ -112,7 +124,7 @@ class FormatNode(TreeNode):
         """返回当前节点的合并配置（DotDict）。"""
         return self._config
 
-    def update_paragraph(self, paragraph: Paragraph | dict):
+    def update_paragraph(self, paragraph: Paragraph):
         self.paragraph = paragraph
 
     def _base(self, doc, p: bool, r: bool):
@@ -229,7 +241,7 @@ class FormatNode(TreeNode):
 
     def _handle_character_style(self, doc, rule_cfg, p: bool):  # noqa C901
         """默认字符样式检查/应用。配置需包含 chinese_font_name 等格式字段。"""
-        if not self.paragraph.runs:
+        if self.paragraph is None or not self.paragraph.runs:
             return
         from wordformat.style.diff import CharacterStyle
         from wordformat.style.reader import run_get_font_size_pt
@@ -253,7 +265,9 @@ class FormatNode(TreeNode):
             if run.text.strip():
                 size = run_get_font_size_pt(run)
                 lengths[size] = lengths.get(size, 0) + len(run.text.strip())
-        dominant_size = max(lengths, key=lengths.get) if len(lengths) > 1 else None
+        dominant_size = (
+            max(lengths, key=lambda k: lengths[k]) if len(lengths) > 1 else None
+        )
         for run in self.paragraph.runs:
             if not run.text.strip():
                 continue
@@ -271,9 +285,22 @@ class FormatNode(TreeNode):
                         text=CharacterStyle.to_string(diff, target=self.NODE_LABEL),
                     )
             else:
-                self._apply_run_style(cstyle, run)
+                apply_style = cstyle
+                if minor_font:
+                    # 与 check 分支同源豁免：次要 run（上标角标等）的字号
+                    # 不强制拉平到正文字号，只补齐字体/颜色等其他样式
+                    apply_style = CharacterStyle(
+                        font_name_cn=cfg.chinese_font_name,
+                        font_name_en=cfg.english_font_name,
+                        font_size=None,
+                        font_color=cfg.font_color,
+                        bold=cfg.bold,
+                        italic=cfg.italic,
+                        underline=cfg.underline,
+                    )
+                self._apply_run_style(apply_style, run)
                 # apply 后再次 diff，只报告修正失败的残留差异
-                remaining = self._diff_run_style(cstyle, run)
+                remaining = self._diff_run_style(apply_style, run)
                 if remaining:
                     self.add_comment(
                         doc=doc,
@@ -297,7 +324,8 @@ class FormatNode(TreeNode):
         """
         keep = self._keep_inline_emphasis()
         saved = {k: getattr(run, k) for k in _EMPHASIS_DIFF_TYPES} if keep else None
-        diffs = cstyle.apply_to_run(run)
+        # 应用模式：字号等列表值统一落首项，文档收敛到唯一规范
+        diffs = cstyle.apply_to_run(run, canonical=True)
         if saved is not None:
             for key, value in saved.items():
                 setattr(run, key, value)
@@ -324,7 +352,7 @@ class FormatNode(TreeNode):
 
     def _flush_comments(self, doc: Document) -> None:
         """将缓冲的批注按锚点分组写入。段落级合并为一条，run 级按 run 分开。"""
-        if not self._comment_texts or not self.paragraph.runs:
+        if not self._comment_texts or self.paragraph is None or not self.paragraph.runs:
             self._comment_texts.clear()
             return
         groups = self._group_comments()
@@ -333,6 +361,8 @@ class FormatNode(TreeNode):
 
     def _group_comments(self) -> dict[tuple, tuple[tuple, list[str]]]:
         """按 runs 分组批注文本。段落级用 ('__para__',)，run 级用索引 i。"""
+        if self.paragraph is None:
+            return {}
         para_runs = list(self.paragraph.runs)
         groups: dict[tuple, tuple[tuple, list[str]]] = {}
 
@@ -402,7 +432,7 @@ class FormatNode(TreeNode):
         self._base(doc, p=False, r=False)
         self._run_rules(doc, p=False)
 
-    def apply_replace(self, doc: Document = None) -> bool:
+    def apply_replace(self, doc: Document | None = None) -> bool:
         """替换段落文本内容（由 JSON 的 replace 字段驱动）。
 
         仅当 self.value 为 dict 且包含 "replace" 字段时执行替换；
@@ -423,14 +453,17 @@ class FormatNode(TreeNode):
         if self.paragraph is None:
             return False
 
-        runs = self.paragraph.runs
+        # 图片/对象 run 不参与文字分配：run.text 赋值会清掉其子元素
+        runs = [run for run in self.paragraph.runs if not _run_has_media(run)]
         if not replace_text:
             for run in runs:
                 run.text = ""
             logger.debug("已清空段落文本（replace 为空）")
             return True
         if not runs:
-            return False
+            self.paragraph.add_run(replace_text)
+            logger.debug(f"已替换段落文本 → {replace_text[:50]}...")
+            return True
 
         if len(runs) == 1:
             runs[0].text = replace_text
@@ -451,6 +484,8 @@ class FormatNode(TreeNode):
         """移除段落内所有手动换行符 <w:br/>（Shift+Enter）。"""
         from docx.oxml.ns import qn
 
+        if self.paragraph is None:
+            return
         for r_elem in self.paragraph._element.findall(qn("w:r")):
             for br in r_elem.findall(qn("w:br")):
                 r_elem.remove(br)
@@ -471,21 +506,25 @@ class FormatNode(TreeNode):
         # 移除段落内的手动换行符（Shift+Enter → <w:br/>）
         self._remove_manual_line_breaks()
 
-        # 清理第一个非空 run 的开头空格
+        # 清理第一个有内容 run 的开头空格；纯空白 run 清空后继续往后找
         for run in runs:
-            if run.text:
-                stripped = run.text.lstrip(" \u00a0")  # 普通空格 + 不间断空格
-                if stripped != run.text:
-                    run.text = stripped
+            if not run.text:
+                continue
+            stripped = run.text.lstrip(" \u00a0")  # 普通空格 + 不间断空格
+            if stripped:
+                run.text = stripped
                 break
+            run.text = ""
 
-        # 清理最后一个非空 run 的结尾空格
+        # 清理最后一个有内容 run 的结尾空格；纯空白 run 清空后继续往前找
         for run in reversed(runs):
-            if run.text:
-                stripped = run.text.rstrip(" \u00a0")
-                if stripped != run.text:
-                    run.text = stripped
+            if not run.text:
+                continue
+            stripped = run.text.rstrip(" \u00a0")
+            if stripped:
+                run.text = stripped
                 break
+            run.text = ""
 
     def add_comment(self, doc: Document, runs: Run | Sequence[Run], text: str):
         """追加批注到缓冲区，按锚点 run 分组，flush 时同组合并为一条。"""

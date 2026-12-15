@@ -14,12 +14,12 @@ from wordformat.rules.node import FormatNode
 
 @dataclass
 class FormatContext:
-    json_path: str = ""
+    json_path: str | list = ""
     docx_path: str = ""
     check: bool = False
     # af --sync：建树前先按编辑后的 JSON 对原 docx 做结构同步（增删改段落）
     sync: bool = False
-    config_path: str = ""
+    config_path: str | None = ""
     save_dir: str = "/output"
     # MD → Docx 专用
     md_path: str = ""
@@ -27,7 +27,7 @@ class FormatContext:
     paragraphs: list = field(default_factory=list)
     # 运行时对象（由各阶段填充）
     document: DocumentObject | None = None
-    root_node: FormatNode = None
+    root_node: FormatNode | None = None
     config_model: dict = field(default_factory=dict)
     output_path: Path | str = ""
     # 预设（preset）系统：manifest 列表，加载顺序与 CLI --preset 一致

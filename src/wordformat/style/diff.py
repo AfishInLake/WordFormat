@@ -55,7 +55,6 @@ class WarningConfig:
     font_color: bool = False
 
     alignment: bool = True
-    page_break_before: bool = True
     space_before: bool = True
     space_after: bool = True
     line_spacing: bool = True
@@ -63,6 +62,7 @@ class WarningConfig:
     left_indent: bool = True
     right_indent: bool = True
     first_line_indent: bool = True
+    page_break_before: bool = True
     # Word 样式名只反映模板用法：大量中文论文用“正文/普通”样式 + 直接格式，
     # 命中 Heading 1 之类的样式名并不等于排版错误，默认不作为判定项。
     builtin_style_name: bool = False
@@ -92,6 +92,13 @@ def _load_warnings() -> WarningConfig:
             cfg[new] = cfg.pop(old)
     _warnings = WarningConfig(**{**dataclasses.asdict(WarningConfig()), **cfg})
     return _warnings
+
+
+def reset_warnings_cache() -> None:
+    """失效告警配置缓存：长驻服务每次运行开头调用，
+    避免首个请求的配置永久决定后续所有请求的告警阈值。"""
+    global _warnings
+    _warnings = None
 
 
 def _pt_to_label(pt: float) -> str:
@@ -178,10 +185,10 @@ class DIFFResult:
         comment: 评论
     """
 
-    diff_type: str = None
+    diff_type: str | None = None
     expected_value: Any = None
     current_value: Any = None
-    comment: str = None
+    comment: str | None = None
     level: int = 0
 
     def __str__(self):
@@ -206,30 +213,44 @@ class CharacterStyle:
 
     def __init__(
         self,
-        font_name_cn: str = "宋体",
-        font_name_en: str = "Times New Roman",
-        font_size: str | float = "小四",
-        font_color: str | tuple = "BLACK",
+        font_name_cn: str | None = "宋体",
+        font_name_en: str | None = "Times New Roman",
+        font_size: str | float | None = "小四",
+        font_color: str | tuple | None = "BLACK",
         bold: bool = False,
         italic: bool = False,
         underline: bool = False,
     ):
-        self.font_name_cn: FontName = FontName(font_name_cn)
-        self.font_name_en: FontName = FontName(font_name_en)
-        size_values = _as_option_values(font_size)
-        self.font_size: FontSize = FontSize(size_values[0])
+        # None 表示该属性不做校验（部分字段缺省的配置不应在构造时报错）
+        self.font_name_cn: FontName | None = (
+            FontName(font_name_cn) if font_name_cn is not None else None
+        )
+        self.font_name_en: FontName | None = (
+            FontName(font_name_en) if font_name_en is not None else None
+        )
         # YAML 可用列表声明等价字号（如 references.entry 的 [五号, 小四]），
         # 校验时任一命中即通过，修正时统一落到第一个值。
-        self.font_size_options: list[FontSize] = [FontSize(v) for v in size_values]
-        self.font_color: FontColor = FontColor(font_color)
+        self.font_size_options: list[FontSize] = (
+            [FontSize(v) for v in _as_option_values(font_size)]
+            if font_size is not None
+            else []
+        )
+        self.font_size: FontSize | None = (
+            self.font_size_options[0] if self.font_size_options else None
+        )
+        self.font_color: FontColor | None = (
+            FontColor(font_color) if font_color is not None else None
+        )
         # None 表示该属性不做校验（如英文摘要标题兼作论文题名，加粗与否因校而异）
         self.bold: bool | None = bold
         self.italic: bool = italic
         self.underline: bool = underline
 
-    def diff_from_run(self, run: Run) -> list[DIFFResult]:  # noqa c901
-        """
-        检查段落样式和指定样式是否一致
+    def diff_from_run(self, run: Run, canonical: bool = False) -> list[DIFFResult]:
+        """检查 run 与目标字符样式的差异。
+
+        canonical=False（检查）：字号列表表示等价规范，任一命中即通过。
+        canonical=True（应用）：只认首项，run 必须收敛到列表第一个字号。
         """
 
         diffs = []
@@ -274,9 +295,12 @@ class CharacterStyle:
 
         # 4. 字号（列表表示等价规范，任一命中即可；半磅级偏差视为排版取整）
         current_size = run_get_font_size_pt(run)
-        if not any(
+        size_options = (
+            self.font_size_options[:1] if canonical else self.font_size_options
+        )
+        if size_options and not any(
             abs(current_size - float(opt.rel_value)) <= _FONT_SIZE_TOL_PT
-            for opt in self.font_size_options
+            for opt in size_options
         ):
             diffs.append(
                 DIFFResult(
@@ -290,7 +314,7 @@ class CharacterStyle:
 
         # 5. 字体颜色
         current_color = run_get_font_color(run)
-        if self.font_color != current_color:
+        if self.font_color is not None and self.font_color != current_color:
             # current_color 为 None 表示使用了主题色（themeColor），rgb 只是猜测值
             color_display = (
                 "主题色(不确定)" if current_color is None else str(current_color)
@@ -308,7 +332,11 @@ class CharacterStyle:
         # 6. 东亚字体（仅当 run 含中文字符时才检查）
         font_name = run_get_font_name(run) or ""
         has_cjk = has_chinese(run.text)
-        if has_cjk and str(font_name).lower() != str(self.font_name_cn).lower():
+        if (
+            has_cjk
+            and self.font_name_cn is not None
+            and str(font_name).lower() != str(self.font_name_cn).lower()
+        ):
             diffs.append(
                 DIFFResult(
                     "font_name_cn",
@@ -320,7 +348,10 @@ class CharacterStyle:
             )
         # 7. 非东亚字体（沿继承链，含主题字体；未设置视为空）
         ascii_font = run_get_font_name_en(run) or ""
-        if str(ascii_font).lower() != str(self.font_name_en).lower():
+        if (
+            self.font_name_en is not None
+            and str(ascii_font).lower() != str(self.font_name_en).lower()
+        ):
             diffs.append(
                 DIFFResult(
                     "font_name_en",
@@ -334,7 +365,11 @@ class CharacterStyle:
         return sorted(diffs, key=lambda x: x.level)
 
     def apply_to_run(  # noqa C901
-        self, run: Run, only: set[str] | None = None, force: bool = False
+        self,
+        run: Run,
+        only: set[str] | None = None,
+        force: bool = False,
+        canonical: bool = False,
     ):
         """将字符样式应用到 docx.Run 对象。
 
@@ -344,6 +379,7 @@ class CharacterStyle:
             force: 跳过差异判定，直接写入 only 指定的字段。用于“显式配置必须
                 落到 run 上”的场景（如表格 cell_run），此时当前值恰好落在容差
                 内也不应省略写入。
+            canonical: 字号列表只认首项（应用模式），默认按等价规范判定。
         """
         if force:
             wanted = only if only is not None else set(_FORCE_FIELD_MAP)
@@ -351,9 +387,10 @@ class CharacterStyle:
                 DIFFResult(field, getattr(self, _FORCE_FIELD_MAP[field]), None, "")
                 for field in wanted
                 if field in _FORCE_FIELD_MAP
+                and getattr(self, _FORCE_FIELD_MAP[field]) is not None
             ]
         else:
-            diffs = self.diff_from_run(run)
+            diffs = self.diff_from_run(run, canonical=canonical)
             if only is not None:
                 diffs = [d for d in diffs if d.diff_type in only]
         result = []
@@ -374,16 +411,20 @@ class CharacterStyle:
                     run.underline = diff.expected_value
                     tmp_str = f"下划线修正，原：{'有下划线' if diff.current_value else '无下划线'};"
                 case "font_size":
-                    self.font_size.format(docx_obj=run)
+                    if self.font_size is not None:
+                        self.font_size.format(docx_obj=run)
                     tmp_str = f"字号修正:{str(self.font_size)};"
                 case "font_color":
-                    self.font_color.format(docx_obj=run)
+                    if self.font_color is not None:
+                        self.font_color.format(docx_obj=run)
                     tmp_str = f"字体颜色修正:{str(self.font_color)};"
                 case "font_name_cn":
-                    self.font_name_cn.format(docx_obj=run)
+                    if self.font_name_cn is not None:
+                        self.font_name_cn.format(docx_obj=run)
                     tmp_str = f"中文字体修正：{str(self.font_name_cn)};"
                 case "font_name_en":
-                    self.font_name_en.format(docx_obj=run)
+                    if self.font_name_en is not None:
+                        self.font_name_en.format(docx_obj=run)
                     tmp_str = f"英文字体修正：{str(self.font_name_en)};"
                 case _:
                     logger.warning(f"未知的 diff_type: {diff.diff_type}")
@@ -403,11 +444,12 @@ class CharacterStyle:
 
         t = []
         for diff in value:
-            if not getattr(warnings, diff.diff_type, True):
+            diff_type = diff.diff_type or ""
+            if not getattr(warnings, diff_type, True):
                 continue
-            prop = CHAR_DIFF_LABELS.get(diff.diff_type, diff.diff_type)
-            actual = _format_char_value(diff.diff_type, diff.current_value)
-            standard = _format_char_value(diff.diff_type, diff.expected_value)
+            prop = CHAR_DIFF_LABELS.get(diff_type, diff_type)
+            actual = _format_char_value(diff_type, diff.current_value)
+            standard = _format_char_value(diff_type, diff.expected_value)
             t.append(format_comment(target, prop, actual, standard))
         return "\n".join(t)
 
@@ -447,6 +489,8 @@ class ParagraphStyle:
         builtin_style_name: str = "正文",
         page_break_before: bool | None = None,
     ):
+        if page_break_before is not None and not isinstance(page_break_before, bool):
+            raise TypeError("page_break_before 必须为布尔值或 null")
         alignment_values = _as_option_values(alignment)
         self.alignment: Alignment = Alignment(alignment_values[0])
         self.alignment_options: list[Alignment] = [
@@ -462,7 +506,7 @@ class ParagraphStyle:
         self.space_after_options: list[SpaceAfter] = [
             SpaceAfter(v) for v in after_values
         ]
-        self.line_spacing: LineSpacing | float = LineSpacing(line_spacing)
+        self.line_spacing: LineSpacing = LineSpacing(line_spacing)
         rule_values = _as_option_values(line_spacingrule)
         self.line_spacingrule: LineSpacingRule = LineSpacingRule(rule_values[0])
         self.line_spacingrule_options: list[LineSpacingRule] = [
@@ -477,9 +521,7 @@ class ParagraphStyle:
         self.left_indent: LeftIndent = LeftIndent(left_indent)
         self.right_indent: RightIndent = RightIndent(right_indent)
         self.builtin_style_name: BuiltInStyle = BuiltInStyle(builtin_style_name)
-        if page_break_before is not None and not isinstance(page_break_before, bool):
-            raise TypeError("page_break_before 必须为布尔值或 null")
-        self.page_break_before = page_break_before
+        self.page_break_before: bool | None = page_break_before
 
     def apply_to_paragraph(  # noqa C901
         self, paragraph: Paragraph, skip: set[str] | None = None
@@ -487,10 +529,13 @@ class ParagraphStyle:
         """将段落样式应用到 docx.Paragraph 对象，返回样式修正结果。
 
         skip: 本次不适用的 diff_type 集合（如短行标题的 first_line_indent）。
+
+        配置里的列表是「任一满足即可」的等价规范：检查时全部合法，应用时
+        文档只能落一个值，统一取首项（canonical 模式）。
         """
         skip = skip or set()
         # 先检测当前段落与目标样式的差异
-        diffs = self.diff_from_paragraph(paragraph)
+        diffs = self.diff_from_paragraph(paragraph, canonical=True)
         result = []
 
         # 第一步：先应用 builtin_style_name（样式赋值会重置对齐、缩进等，
@@ -507,9 +552,11 @@ class ParagraphStyle:
                 )
 
         # 第二步：应用其他段落格式（对齐、缩进、间距等）
+        # 段前分页在样式应用后单独重新判定，避免样式切换覆盖已写入的值
         for diff in diffs:
             if (
-                diff.diff_type in {"builtin_style_name", "page_break_before"}
+                diff.diff_type == "builtin_style_name"
+                or diff.diff_type == "page_break_before"
                 or diff.diff_type in skip
             ):
                 continue
@@ -548,32 +595,60 @@ class ParagraphStyle:
             # 更新差异项的评论为修正日志，加入结果列表
             diff.comment = tmp_str
             result.append(diff)
-        # 更换内置样式后，继承来的段前分页状态可能已改变。
-        page_break_diff = self._diff_page_break_before(paragraph)
-        if page_break_diff is not None and "page_break_before" not in skip:
-            paragraph.paragraph_format.page_break_before = self.page_break_before
-            page_break_diff.comment = "已修正段前分页"
-            result.append(page_break_diff)
+        # 更换内置样式后，继承来的段前分页状态可能已改变，重新判定后写入
+        if self.page_break_before is not None and "page_break_before" not in skip:
+            page_break_diff = self._diff_page_break_before(paragraph)
+            if page_break_diff is not None:
+                paragraph.paragraph_format.page_break_before = self.page_break_before
+                page_break_diff.comment = "已修正段前分页"
+                result.append(page_break_diff)
         # 返回所有修正结果，便于外部查看/记录
         return result
 
-    def _diff_page_break_before(self, paragraph: Paragraph) -> DIFFResult | None:
-        if self.page_break_before is None:
-            return None
-        current = paragraph_get_page_break_before(paragraph)
-        if current == self.page_break_before:
-            return None
-        return DIFFResult("page_break_before", self.page_break_before, current)
+    def _option_values(self, canonical: bool) -> tuple[list, list, list, list, list]:
+        """各段落属性的候选值。
 
-    def diff_from_paragraph(self, paragraph: Paragraph) -> list[DIFFResult]:  # noqa C901
-        """检查当前段落样式与给定段落样式的差异"""
+        检查模式返回全部等价规范（任一命中即通过）；应用模式只返回首项，
+        保证文档收敛到配置里的第一个值。
+        """
+        if canonical:
+            return (
+                [self.alignment],
+                [self.space_before],
+                [self.space_after],
+                [self.line_spacingrule],
+                [self.first_line_indent],
+            )
+        return (
+            self.alignment_options,
+            self.space_before_options,
+            self.space_after_options,
+            self.line_spacingrule_options,
+            self.first_line_indent_options,
+        )
+
+    def diff_from_paragraph(  # noqa: C901
+        self, paragraph: Paragraph, canonical: bool = False
+    ) -> list[DIFFResult]:
+        """检查当前段落样式与给定段落样式的差异。
+
+        canonical=False（检查）：列表值表示「任一满足即可」，命中任一项即通过。
+        canonical=True（应用）：只认首项，文档必须收敛到列表的第一个值。
+        """
         if not paragraph:
             return []
+        (
+            alignment_options,
+            before_options,
+            after_options,
+            rule_options,
+            indent_options,
+        ) = self._option_values(canonical)
         diffs = []
         # 对齐方式（未设置 → 继承自样式/文档默认，不报告）
         alignment = self.alignment.get_from_paragraph(paragraph)
         if alignment is not None and not any(
-            opt == alignment for opt in self.alignment_options
+            opt == alignment for opt in alignment_options
         ):
             diffs.append(
                 DIFFResult(
@@ -587,7 +662,7 @@ class ParagraphStyle:
         # 段前间距（未显式设置/继承链无值 → 视为未规定，不报告）
         space_before = self.space_before.get_from_paragraph(paragraph)
         if space_before is not None and not any(
-            opt == space_before for opt in self.space_before_options
+            opt == space_before for opt in before_options
         ):
             diffs.append(
                 DIFFResult(
@@ -601,7 +676,7 @@ class ParagraphStyle:
         # 段后间距（未设置 → 不报告）
         space_after = self.space_after.get_from_paragraph(paragraph)
         if space_after is not None and not any(
-            opt == space_after for opt in self.space_after_options
+            opt == space_after for opt in after_options
         ):
             diffs.append(
                 DIFFResult(
@@ -619,7 +694,7 @@ class ParagraphStyle:
             linespacingrule == WD_LINE_SPACING.MULTIPLE and line_spacing_value is None
         )
         if not line_spacing_unset and not any(
-            opt == linespacingrule for opt in self.line_spacingrule_options
+            opt == linespacingrule for opt in rule_options
         ):
             diffs.append(
                 DIFFResult(
@@ -648,9 +723,7 @@ class ParagraphStyle:
             or self.alignment.rel_value == WD_ALIGN_PARAGRAPH.CENTER
         )
         first_line_indent = self.first_line_indent.get_from_paragraph(paragraph)
-        if not centered and not any(
-            opt == first_line_indent for opt in self.first_line_indent_options
-        ):
+        if not centered and not any(opt == first_line_indent for opt in indent_options):
             diffs.append(
                 DIFFResult(
                     "first_line_indent",
@@ -696,27 +769,38 @@ class ParagraphStyle:
                     0,
                 )
             )
+        # 段前分页（None = 不检查/不修改）
         page_break_diff = self._diff_page_break_before(paragraph)
         if page_break_diff is not None:
             diffs.append(page_break_diff)
         return sorted(diffs, key=lambda x: x.level)
 
+    def _diff_page_break_before(self, paragraph: Paragraph) -> DIFFResult | None:
+        """段前分页差异；配置为 None 表示不检查也不修改。"""
+        if self.page_break_before is None:
+            return None
+        current = paragraph_get_page_break_before(paragraph)
+        if current == self.page_break_before:
+            return None
+        return DIFFResult("page_break_before", self.page_break_before, current)
+
     @staticmethod
     def to_string(
         value: list[DIFFResult], target: str = "", warnings: WarningConfig | None = None
     ) -> str:
+        """将 DIFFResult 列表转为标准格式批注文本。"""
         if warnings is None:
             warnings = _load_warnings()
-        """将 DIFFResult 列表转为标准格式批注文本。"""
         from .comments import format_comment
 
         t = []
         for diff in value:
-            if not getattr(warnings, diff.diff_type, True):
+            diff_type = diff.diff_type or ""
+            if not getattr(warnings, diff_type, True):
                 continue
-            prop = PARA_DIFF_LABELS.get(diff.diff_type, diff.diff_type)
-            actual = _format_para_value(diff.diff_type, diff.current_value)
-            standard = _format_para_value(diff.diff_type, diff.expected_value)
+            prop = PARA_DIFF_LABELS.get(diff_type, diff_type)
+            actual = _format_para_value(diff_type, diff.current_value)
+            standard = _format_para_value(diff_type, diff.expected_value)
             t.append(format_comment(target, prop, actual, standard))
         return "\n".join(t)
 

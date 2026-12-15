@@ -49,7 +49,7 @@ def setup_uvicorn_loguru():
     """修复 Uvicorn 日志，使其使用 Loguru"""
     import logging
 
-    import uvicorn
+    from uvicorn import config as uvicorn_config
 
     # 禁用 Uvicorn 的默认日志
     for logger_name in ["uvicorn", "uvicorn.access", "uvicorn.error"]:
@@ -57,7 +57,7 @@ def setup_uvicorn_loguru():
         uvicorn_logger.disabled = True
 
     # 配置 Uvicorn 使用 Loguru
-    uvicorn.config.LOGGING_CONFIG = {
+    uvicorn_config.LOGGING_CONFIG = {
         "version": 1,
         "disable_existing_loggers": True,
         "formatters": {

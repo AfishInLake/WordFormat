@@ -24,6 +24,24 @@ headings:
 
 不再支持 `paragraph:` / `font:` 嵌套写法；配置加载时会直接报错并指出对应节点。
 
+### 多值写法（任一满足即可）
+
+格式字段既可写单值，也可写列表：
+
+```yaml
+figures:
+  caption:
+    alignment: ['居中对齐', '两端对齐', '左对齐']   # 校验：三者任一都算合规
+tables:
+  caption:
+    font_size: '五号'                               # 校验：只认五号
+```
+
+- **检查（`cf`）**：列表表示「任一满足即可」的等价规范，命中任一项即通过。
+- **应用（`af` / `md` / `jd`）**：文档里的一个属性只能落一个值，统一取**首项**——上面的 `alignment` 会落「居中对齐」，`font_size` 落「五号」。样式定义修正、标题自动编号、页眉页脚等同理。
+- 因此调整列表顺序即可改变应用结果；想让某个属性唯一，就写单值。
+- `wordf config -o` 导出的模板里，列表字段就是按上述规则标注的多值写法。
+
 所有配置项均有清晰注释，便于理解和修改。
 
 ## 核心配置项
@@ -477,6 +495,7 @@ header_footer:
 | right_indent | 是否对右缩进不规范进行警告 | true/false |
 | first_line_indent | 是否对首行缩进不规范进行警告 | true/false |
 | builtin_style_name | 是否对内置样式不规范进行警告 | true/false |
+| page_break_before | 是否对段前分页不规范进行警告 | true/false |
 
 ### 段落格式字段
 | 配置项 | 说明 | 支持单位 | 示例值 |
@@ -490,6 +509,7 @@ header_footer:
 | right_indent | 右缩进 | 字符/磅/毫米/厘米/英寸 | 0字符、2字符 |
 | first_line_indent | 首行缩进（正值）/ 悬挂缩进（负值） | 字符/磅/毫米/厘米/英寸 | 2字符、-2.2字符 |
 | builtin_style_name | Word内置样式名 | - | 正文、Heading 1、Heading 2、题注 |
+| page_break_before | 段前分页 | - | true、false、null（默认，不检查不修改） |
 
 ### 字符格式字段
 | 配置项 | 说明 | 可选值 |

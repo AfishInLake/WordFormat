@@ -4,13 +4,14 @@
 # @File    : abstract.py
 import re
 
+from wordformat.categories import Category
 from wordformat.config.dotdict import BASE_FORMAT, deep_merge
 from wordformat.rules.node import FormatNode
 from wordformat.structure.registry import register
 from wordformat.style.diff import CharacterStyle, ParagraphStyle
 
 
-@register("abstract_chinese_title", level=1)
+@register(Category.ABSTRACT_CHINESE_TITLE, level=1)
 class AbstractTitleCN(FormatNode):
     """摘要标题中文节点"""
 
@@ -37,7 +38,7 @@ class AbstractTitleCN(FormatNode):
         return {"first_line_indent", "line_spacing_rule", "line_spacing"}
 
 
-@register("abstract_chinese_title_content", level=1)
+@register(Category.ABSTRACT_CHINESE_TITLE_CONTENT, level=1)
 class AbstractTitleContentCN(FormatNode):
     """摘要标题正文混合中文节点"""
 
@@ -64,6 +65,8 @@ class AbstractTitleContentCN(FormatNode):
         return m.end() if m else 0
 
     def _base(self, doc, p: bool, r: bool):
+        if self.paragraph is None:
+            return
         cfg = self.pydantic_config
         # 混合节点的cfg有两个值，遂需要重新组装
         # 段落样式选择content样式
@@ -80,7 +83,10 @@ class AbstractTitleContentCN(FormatNode):
         for run in runs:  # 检查标题是否包含在正文中
             run.text = run.text.replace("\r", "").replace("\n", "")
             text_clean = run.text
-            if not text_clean.strip():
+            if not text_clean:
+                # 只跳过空 run；纯空白 run 必须参与 cum 累加，否则与
+                # title_end（在含空白的 clean 全文上计算）坐标系错位，
+                # 标题/正文样式分界会判错（与英文版处理一致）
                 continue
             run_start = cum
             cum += len(text_clean)
@@ -123,7 +129,7 @@ class AbstractTitleContentCN(FormatNode):
         )
 
 
-@register("abstract_chinese_content")
+@register(Category.ABSTRACT_CHINESE_CONTENT)
 class AbstractContentCN(FormatNode):
     """摘要内容中文节点"""
 
@@ -132,6 +138,8 @@ class AbstractContentCN(FormatNode):
     DEFAULTS = deep_merge(BASE_FORMAT, {"paragraph": {"alignment": "两端对齐"}})
 
     def _base(self, doc, p: bool, r: bool):
+        if self.paragraph is None:
+            return
         cfg = self.pydantic_config
         ps = ParagraphStyle.from_config(cfg)
         if p:
@@ -166,7 +174,7 @@ class AbstractContentCN(FormatNode):
         )
 
 
-@register("abstract_english_title", level=1)
+@register(Category.ABSTRACT_ENGLISH_TITLE, level=1)
 class AbstractTitleEN(FormatNode):
     """摘要标题英文节点"""
 
@@ -190,7 +198,7 @@ class AbstractTitleEN(FormatNode):
         return {"first_line_indent", "line_spacing_rule", "line_spacing"}
 
 
-@register("abstract_english_title_content", level=1)
+@register(Category.ABSTRACT_ENGLISH_TITLE_CONTENT, level=1)
 class AbstractTitleContentEN(FormatNode):
     """摘要标题正文混合英文节点"""
 
@@ -217,10 +225,12 @@ class AbstractTitleContentEN(FormatNode):
         m = re.match(r"abstract", full_text, re.IGNORECASE)
         return m.end() if m else 0
 
-    def _base(self, doc, p: bool, r: bool):
+    def _base(self, doc, p: bool, r: bool):  # noqa: C901
         """
         设置 摘要 样式
         """
+        if self.paragraph is None:
+            return
         # 混合节点的cfg有两个值，遂需要重新组装
         # 段落样式选择content样式
         # 字体样式"摘要"选择title，"正文"选择content
@@ -303,7 +313,7 @@ class AbstractTitleContentEN(FormatNode):
         )
 
 
-@register("abstract_english_content")
+@register(Category.ABSTRACT_ENGLISH_CONTENT)
 class AbstractContentEN(FormatNode):
     """摘要内容英文节点"""
 
@@ -321,6 +331,8 @@ class AbstractContentEN(FormatNode):
     )
 
     def _base(self, doc, p: bool, r: bool):
+        if self.paragraph is None:
+            return
         cfg = self.pydantic_config
         ps = ParagraphStyle.from_config(cfg)
         if p:

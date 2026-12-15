@@ -9,7 +9,14 @@ from docx import Document
 from loguru import logger
 
 from wordformat.agent.onnx_infer import onnx_batch_infer, onnx_single_infer
+from wordformat.categories import Category
 from wordformat.domains.postprocess import get_postprocess
+from wordformat.para_ids import (
+    ensure_para_ids,
+    ensure_table_ids,
+    get_para_id,
+    get_table_id,
+)
 from wordformat.settings import BATCH_SIZE
 from wordformat.utils import (
     get_paragraph_numbering_text,
@@ -52,11 +59,11 @@ def _is_display_formula(para, text: str) -> bool:
 def _structural_item(para, text: str) -> dict:
     """按 XML 结构短路判定的段落条目（图片 / 公式 / 空段）。"""
     if para_contains_image(para):
-        category, note = "figure_image", "图片段落"
+        category, note = Category.FIGURE_IMAGE, "图片段落"
     elif para_contains_math(para):
-        category, note = "math_block", "公式段落"
+        category, note = Category.MATH_BLOCK, "公式段落"
     else:
-        category, note = "body_text", "空段落"
+        category, note = Category.BODY_TEXT, "空段落"
     return {
         "category": category,
         "score": 1.0,
@@ -88,6 +95,7 @@ class DocxBase:
         # 收集所有段落（含空段）：空段按结构判定（图片/公式/空段），
         # 独立公式行短路，其余走 AI 推理
         all_paras = list(self.document.paragraphs)
+        self._annotate_paragraph_ids()
         result: list = [None] * len(all_paras)
         text_indices = []
         texts_for_ai = []
@@ -136,7 +144,11 @@ class DocxBase:
                 }
                 result[idx] = response
 
-        assert all(r is not None for r in result), "存在未处理的段落"
+        if any(r is None for r in result):
+            missing = [i for i, r in enumerate(result) if r is None]
+            raise RuntimeError(
+                f"存在未处理的段落（索引 {missing[:10]}，共 {len(missing)} 段）"
+            )
 
         # 目录条目是结构信息（既非正文也非标题），先按样式/文本排除，
         # 避免后续领域规则把它们当成标题参与编号与状态传播。
@@ -148,7 +160,34 @@ class DocxBase:
         postprocessor = get_postprocess(self.domain)
         if postprocessor is not None:
             postprocessor(result)
+        self._attach_para_ids(result, all_paras)
         return self._interleave_tables(result)
+
+    def _annotate_paragraph_ids(self) -> None:
+        """补齐段落与表格身份并写回文档。
+
+        gj 因此从「只读」变成「可能就地补一次 XML 属性」：身份只有落进 XML 才能穿过
+        gj → af 两次进程，也才能在用户用 Word 改过文档后仍然对得上。写不回去（文件被
+        Word 占用、只读）时不中断流程：af 侧检测到文档无身份会自动退回按文本对齐，
+        功能降级但必须显式告警，不能让人以为精确增删已经生效。
+        """
+        if not ensure_para_ids(self.document) + ensure_table_ids(self.document):
+            return
+        try:
+            self.document.save(self.docx_file)
+        except OSError as exc:
+            logger.warning(
+                f"段落身份无法写回 {self.docx_file}（{exc}）；"
+                "af --sync 将退回按文本对齐，无法按段落精确增删"
+            )
+
+    @staticmethod
+    def _attach_para_ids(result: list[dict], paragraphs) -> None:
+        """把每段的 ``w14:paraId`` 导出为 JSON 的 ``para_id`` 字段。"""
+        for item, para in zip(result, paragraphs, strict=True):
+            para_id = get_para_id(para._p)
+            if para_id:
+                item["para_id"] = para_id
 
     def _interleave_tables(self, result: list[dict]) -> list[dict]:
         """把文档中的表格按文档序导出为 table_object 条目。
@@ -159,7 +198,8 @@ class DocxBase:
 
         表格条目为**独立项**：不占用段落槽位，带 ``exists=True`` 供 zip 侧
         跳过段落绑定（建树阶段不绑定原表格）；``table_rows`` 为全部单元格
-        文本（行优先，合并单元格按 python-docx 语义拍平）。
+        文本（行优先，合并单元格按 python-docx 语义拍平）；``table_id`` 为表格
+        身份（首单元格段落的 ``w14:paraId``），供 af --sync 按身份归位与删除。
         """
         from docx.oxml.ns import qn
 
@@ -176,18 +216,19 @@ class DocxBase:
 
         out = list(result)
         for k, (pos, tbl_el) in enumerate(tables):
-            out.insert(
-                min(pos + k, len(out)),
-                {
-                    "category": "table_object",
-                    "paragraph": "",
-                    "score": 1.0,
-                    "comment": "原文档表格（内容只读，不参与格式检查）",
-                    "table_rows": self._extract_table_rows(tbl_el),
-                    "exists": True,
-                    "needs_review": False,
-                },
-            )
+            entry = {
+                "category": Category.TABLE_OBJECT,
+                "paragraph": "",
+                "score": 1.0,
+                "comment": "原文档表格（内容只读，不参与格式检查）",
+                "table_rows": self._extract_table_rows(tbl_el),
+                "exists": True,
+                "needs_review": False,
+            }
+            table_id = get_table_id(tbl_el)
+            if table_id:
+                entry["table_id"] = table_id
+            out.insert(min(pos + k, len(out)), entry)
         return out
 
     def _extract_table_rows(self, tbl_el) -> list[list[str]]:
@@ -205,7 +246,7 @@ def _paragraph_style_name(para) -> str:
 
 def _toc_entry_item(text: str) -> dict:
     return {
-        "category": "toc_entry",
+        "category": Category.TOC_ENTRY,
         "score": 1.0,
         "comment": "目录条目（规则识别，跳过格式化）",
         "paragraph": text,

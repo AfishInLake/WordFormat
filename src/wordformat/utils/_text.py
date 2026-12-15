@@ -1,6 +1,7 @@
 """文本工具：CJK 字符检测、编号文字、题注解析。"""
 
 import re
+from typing import Any, cast
 
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
@@ -55,7 +56,7 @@ def get_paragraph_numbering_text(paragraph: Paragraph) -> str:
 
     # 获取 numbering part
     try:
-        numbering_part = paragraph.part.numbering_part
+        numbering_part = cast("Any", paragraph.part).numbering_part
     except (AttributeError, KeyError, NotImplementedError):
         return ""
 
@@ -97,21 +98,10 @@ def get_paragraph_numbering_text(paragraph: Paragraph) -> str:
         return ""
 
     lvl_text = lvl_text_elem.get(qn("w:val"), "")
-    num_fmt_elem = lvl.find(qn("w:numFmt"))
-    num_fmt = (
-        num_fmt_elem.get(qn("w:val"), "decimal")
-        if num_fmt_elem is not None
-        else "decimal"
-    )
 
     # 计算当前级别的编号值
     # 需要遍历文档中所有使用同一 abstractNum 的段落来计数
     level_counters = _count_numbering_levels(numbering_elm, abstract_num_id, paragraph)
-
-    current_num = level_counters.get(ilvl, 1)
-
-    # 根据格式化类型转换数字
-    _format_number(current_num, num_fmt)
 
     # 替换 lvlText 中的占位符
     # %1 -> 当前级别, %2 -> 下一级别, etc.
@@ -159,7 +149,7 @@ def _count_numbering_levels(
         """检查该级别是否在每个上级编号重启"""
         if lvl_element is None:
             return True
-        restart = lvl_element.find(qn("w:isLgl") if False else qn("w:lvlRestart"))
+        restart = lvl_element.find(qn("w:lvlRestart"))
         # lvlRestart 不存在时默认行为：下级在上级重启
         return restart is None
 
@@ -360,6 +350,14 @@ def _try_parse_num(text: str, parser):
         return None
 
 
+def _parse_numeral(text: str) -> int:
+    """题注编号：中文数字或罗马数字（两类字符集不重叠，依次尝试即可）。"""
+    try:
+        return _from_chinese_num(text)
+    except ValueError:
+        return _from_roman(text)
+
+
 def parse_caption_text(text: str) -> dict | None:
     """解析题注文本为结构化组件。
 
@@ -385,13 +383,16 @@ def parse_caption_text(text: str) -> dict | None:
     patterns = [
         (rf"^{LABEL}(\d+)\s*({SEP})\s*(\d+)[\s　]*(.+)$", int, int),
         (rf"^{LABEL}({CN})\s*({SEP})\s*(\d+)[\s　]*(.+)$", _from_chinese_num, int),
+        (
+            rf"^{LABEL}({CN})\s*({SEP})\s*({CN}|{ROMAN})[\s　]*(.+)$",
+            _from_chinese_num,
+            _parse_numeral,
+        ),
         (rf"^{LABEL}({ROMAN})\s*({SEP})\s*(\d+)[\s　]*(.+)$", _from_roman, int),
         (
             rf"^{LABEL}(\d+)\s*({SEP})\s*({CN}|{ROMAN})[\s　]*(.+)$",
             int,
-            lambda n: _from_chinese_num(n)
-            if any(c in _digit_map for c in n)
-            else _from_roman(n),
+            _parse_numeral,
         ),
     ]
 
@@ -411,30 +412,6 @@ def parse_caption_text(text: str) -> dict | None:
             )
 
     return None
-
-
-# 供 parse_caption_text 内部使用的 digit_map
-_digit_map = {
-    "零": 0,
-    "一": 1,
-    "二": 2,
-    "三": 3,
-    "四": 4,
-    "五": 5,
-    "六": 6,
-    "七": 7,
-    "八": 8,
-    "九": 9,
-    "壹": 1,
-    "贰": 2,
-    "叁": 3,
-    "肆": 4,
-    "伍": 5,
-    "陆": 6,
-    "柒": 7,
-    "捌": 8,
-    "玖": 9,
-}
 
 
 # ---------------------------------------------------------------------------

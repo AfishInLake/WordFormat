@@ -116,9 +116,19 @@ def _prepare_hooks(ctx, presets) -> None:
 
     顺序：内置机制 → 文档领域（可覆盖/补充内置逻辑） → 预设（最后注册，
     可 unregister 禁用前述任何回调）。
+
+    长驻服务中全局 hooks 单例跨请求共享：若不复位，上一请求带过的预设
+    回调会泄漏到后续不带该预设的请求。因此每次运行先清空注册表与
+    告警缓存，再按本请求参数重新装配（注册均幂等）。
     """
-    from wordformat.domains import load_domain
+    from wordformat.domains import load_domain, reset_domains
     from wordformat.handlers import register_builtin_handlers
+    from wordformat.hooks import hooks
+    from wordformat.style.diff import reset_warnings_cache
+
+    hooks.clear()
+    reset_domains()
+    reset_warnings_cache()
 
     register_builtin_handlers()
     load_domain("thesis")
@@ -133,6 +143,35 @@ def _load_presets_into_context(ctx, presets) -> None:
 
     ctx.preset_manifests = load_presets(list(presets))
     logger.info(f"已加载预设: {', '.join(presets)}")
+
+
+def _finalize_and_save(ctx: FormatContext, source_path: str, save_dir: str) -> str:
+    """保存前 hook + 兜底输出到「<源文件名>--生成版.docx」，返回输出路径。
+
+    md_to_docx / json_to_docx 共用，保证对外文件命名约定只有一处定义。
+    """
+    from pathlib import Path
+
+    from wordformat.hooks import hooks
+    from wordformat.utils import ensure_directory_exists, get_file_name
+
+    # 保存前 hook：编号/超链接/页眉页脚/页边距与预设统一在此执行
+    hooks.emit(
+        "before_document_save",
+        document=ctx.document,
+        config=ctx.config_model,
+        ctx=ctx,
+        check=False,
+    )
+
+    ensure_directory_exists(save_dir)
+    filename = get_file_name(source_path)
+    out_path = Path(save_dir) / f"{filename}--生成版.docx"
+    if ctx.document is None:
+        raise RuntimeError("文档尚未加载，无法保存")
+    ctx.document.save(str(out_path))
+    logger.info(f"保存文件到 {out_path}")
+    return str(out_path)
 
 
 def md_to_docx(
@@ -162,10 +201,6 @@ def md_to_docx(
     Returns:
         生成的 .docx 文件路径。
     """
-    from pathlib import Path
-
-    from wordformat.utils import ensure_directory_exists, get_file_name
-
     ctx = FormatContext(
         md_path=md_path,
         config_path=config_path or "",
@@ -187,24 +222,7 @@ def md_to_docx(
     for stage in pipeline:
         ctx = stage.process(ctx)
 
-    # 保存前 hook：编号/超链接等机制与预设统一在此执行（复用 before_document_save）
-    from wordformat.hooks import hooks
-
-    hooks.emit(
-        "before_document_save",
-        document=ctx.document,
-        config=ctx.config_model,
-        ctx=ctx,
-        check=False,
-    )
-
-    # 重命名输出文件
-    ensure_directory_exists(save_dir)
-    filename = get_file_name(md_path)
-    out_path = Path(save_dir) / f"{filename}--生成版.docx"
-    ctx.document.save(str(out_path))
-    logger.info(f"保存文件到 {out_path}")
-    return str(out_path)
+    return _finalize_and_save(ctx, md_path, save_dir)
 
 
 def _validate_jd_categories(json_path) -> None:
@@ -236,6 +254,16 @@ def _validate_jd_categories(json_path) -> None:
             f"jd JSON 含未知 category：{detail}{suffix}。"
             f"可用类别：{', '.join(sorted(CATEGORY_TO_CLASS))}"
         )
+    multi = [
+        idx
+        for idx, item in enumerate(items, start=1)
+        if isinstance(item, dict) and item.get("paragraphs")
+    ]
+    if multi:
+        raise ValueError(
+            f"jd 不支持 paragraphs 多段落条目（第 {', '.join(map(str, multi[:5]))} 条），"
+            "一个节点只建一段会静默丢段；请拆成多条条目，或改用 af --sync"
+        )
 
 
 def json_to_docx(
@@ -263,10 +291,6 @@ def json_to_docx(
     Returns:
         生成的 .docx 文件路径。
     """
-    from pathlib import Path
-
-    from wordformat.utils import ensure_directory_exists, get_file_name
-
     ctx = FormatContext(
         json_path=json_path,
         config_path=config_path or "",
@@ -289,20 +313,4 @@ def json_to_docx(
     for stage in pipeline:
         ctx = stage.process(ctx)
 
-    # 保存前 hook：编号/超链接/页眉页脚/页边距与预设统一在此执行
-    from wordformat.hooks import hooks
-
-    hooks.emit(
-        "before_document_save",
-        document=ctx.document,
-        config=ctx.config_model,
-        ctx=ctx,
-        check=False,
-    )
-
-    ensure_directory_exists(save_dir)
-    filename = get_file_name(json_path)
-    out_path = Path(save_dir) / f"{filename}--生成版.docx"
-    ctx.document.save(str(out_path))
-    logger.info(f"保存文件到 {out_path}")
-    return str(out_path)
+    return _finalize_and_save(ctx, json_path, save_dir)

@@ -29,7 +29,7 @@ class MessageManager:
         if isinstance(msg, dict):
             self.add_dict_message(msg)
             return
-        content = msg.content if hasattr(msg, "content") else msg
+        content = getattr(msg, "content", msg)
         tool_calls = getattr(msg, "tool_calls", None)
         message = {"role": "assistant", "content": content}
         if tool_calls:

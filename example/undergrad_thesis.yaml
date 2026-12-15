@@ -188,6 +188,7 @@ headings:
     space_before: "0.5行"
     space_after: "0.5行"
     builtin_style_name: 'Heading 1'
+    # page_break_before: true  # 需要每章另起一页时启用
 
   level_2:
     <<: *global_format

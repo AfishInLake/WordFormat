@@ -70,6 +70,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from loguru import logger
 
+from wordformat.config.dotdict import first_option
 from wordformat.style.defs import Alignment, FontSize
 from wordformat.style.reader import (
     paragraph_get_alignment,
@@ -77,6 +78,7 @@ from wordformat.style.reader import (
     run_get_font_name_en,
     run_get_font_size_pt_or_none,
 )
+from wordformat.style.units import CM_PER_UNIT, extract_unit_from_string
 from wordformat.utils import has_chinese
 
 # 页眉/页脚缺省规范（本科论文常见：小五号宋体、Times New Roman、居中）
@@ -254,15 +256,22 @@ def _part_label(kind: str, sec_idx: int, variant: str = "") -> str:
 
 
 def _resolve_alignment_value(label):
-    """对齐标签 → WD_ALIGN_PARAGRAPH 枚举值；解析失败返回 None。"""
+    """对齐标签 → WD_ALIGN_PARAGRAPH 枚举值；解析失败返回 None。
+
+    列表值（任一满足即可）取首项——页眉页脚只能落一个对齐方式。
+    """
     try:
-        return Alignment(label).rel_value
+        return Alignment(first_option(label)).rel_value
     except (ValueError, TypeError):
         return None
 
 
 def _resolve_font_size_pt(label) -> Optional[float]:
-    """字号标签 → pt；支持 '小五' / 12 / '12pt' 等。"""
+    """字号标签 → pt；支持 '小五' / 12 / '12pt' 等。
+
+    列表值（任一满足即可）取首项。
+    """
+    label = first_option(label)
     if label is None:
         return None
     try:
@@ -273,26 +282,27 @@ def _resolve_font_size_pt(label) -> Optional[float]:
         return None
 
 
-_CM_PER = {"cm": 1.0, "毫米": 0.1, "mm": 0.1, "英寸": 2.54, "in": 2.54, "pt": 0.035278}
-_UNIT_ALIAS = {"厘米": "cm", "毫米": "mm", "inch": "in", "英寸": "in", "磅": "pt"}
-
-
 def _resolve_length_cm(label) -> Optional[float]:
     """长度标签 → cm 浮点；支持 '2.54cm' / '31.8mm' / '1.5' (缺省 cm) / 数字。
 
-    无法解析返回 None（调用方跳过该项，避免误报）。
+    单位解析复用 style.units（全库唯一定义），无法解析返回 None
+    （调用方跳过该项，避免误报）。
     """
     if label is None:
         return None
     if isinstance(label, (int, float)):
         return float(label)
-    pattern = r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(cm|厘米|毫米|mm|英寸|in|inch|pt|磅)?\s*$"
-    m = re.match(pattern, str(label).lower())
-    if not m:
+    text = str(label).strip()
+    result = extract_unit_from_string(text)
+    if result.is_valid and result.value is not None:
+        factor = CM_PER_UNIT.get(result.standard_unit or "")
+        if factor is not None:
+            return result.value * factor
+    # 无单位纯数字：约定按 cm
+    try:
+        return float(text)
+    except ValueError:
         return None
-    unit = m.group(2) or "cm"
-    unit = _UNIT_ALIAS.get(unit, unit)
-    return float(m.group(1)) * _CM_PER.get(unit, 1.0)
 
 
 def _resolve_page_format(label) -> Optional[str]:
@@ -420,6 +430,8 @@ def _apply_page_number_type(section, cfg: dict):
     if expected_start is None and not expected_fmt:
         return
     node = _pg_num_type(section, create=True)
+    if node is None:
+        return
     if expected_start is not None:
         node.set(qn("w:start"), str(expected_start))
     if expected_fmt:
