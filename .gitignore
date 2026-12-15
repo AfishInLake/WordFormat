@@ -35,3 +35,6 @@ training/
 src/wordformat.egg-info
 node_modules/
 .env
+
+# 过程/计划文档只保留在本地，不进仓库
+docs/superpowers/
