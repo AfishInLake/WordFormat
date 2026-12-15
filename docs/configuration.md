@@ -146,6 +146,7 @@ headings:
     font_size: '小二'
     bold: false
     builtin_style_name: 'Heading 1'
+    # page_break_before: true  # 需要每章另起一页时启用
 
   level_2:
     <<: *global_format
@@ -167,6 +168,8 @@ headings:
     bold: false
     builtin_style_name: 'Heading 3'
 ```
+
+设置对应标题级别的 `page_break_before: true` 后，应用模式会启用 Word 的「段前分页」，让标题从新页开始。`false` 可覆盖从 Word 样式继承的段前分页。省略该字段或设置为 `null` 时，不检查或修改这个属性。
 
 ### 5. 正文段落格式（body）
 论文正文主体内容格式，直接继承全局格式，无需重复定义。节点路径是 `body.text`。

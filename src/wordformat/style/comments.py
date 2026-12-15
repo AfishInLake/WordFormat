@@ -17,6 +17,7 @@ CHAR_DIFF_LABELS: dict[str, str] = {
 
 PARA_DIFF_LABELS: dict[str, str] = {
     "alignment": "对齐错误",
+    "page_break_before": "段前分页错误",
     "first_line_indent": "首行缩进错误",
     "line_spacing": "行距问题",
     "line_spacing_rule": "行距类型问题",
@@ -31,6 +32,7 @@ PARA_DIFF_LABELS: dict[str, str] = {
 # 问题类型 → 严重等级
 SEVERITY_MAP: dict[str, str] = {
     "行距问题": "错误",
+    "段前分页错误": "错误",
     "对齐错误": "错误",
     "首行缩进错误": "错误",
     "段前间距错误": "错误",

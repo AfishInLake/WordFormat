@@ -14,6 +14,7 @@ from loguru import logger
 from wordformat.config.loader import get_config
 from wordformat.style.reader import (
     paragraph_get_line_spacing,
+    paragraph_get_page_break_before,
     run_get_font_bold,
     run_get_font_color,
     run_get_font_italic,
@@ -54,6 +55,7 @@ class WarningConfig:
     font_color: bool = False
 
     alignment: bool = True
+    page_break_before: bool = True
     space_before: bool = True
     space_after: bool = True
     line_spacing: bool = True
@@ -122,6 +124,8 @@ def _format_para_value(diff_type: str, value) -> str:
     """将段落 diff 的值格式化为可读文本。"""
     if value is None:
         return "未设置"
+    if diff_type == "page_break_before":
+        return "分页" if value else "不分页"
     if diff_type == "line_spacing_rule":
         try:
             return _line_spacing_label(int(value))
@@ -441,6 +445,7 @@ class ParagraphStyle:
         right_indent: str = "0字符",
         left_indent: str = "0字符",
         builtin_style_name: str = "正文",
+        page_break_before: bool | None = None,
     ):
         alignment_values = _as_option_values(alignment)
         self.alignment: Alignment = Alignment(alignment_values[0])
@@ -472,6 +477,9 @@ class ParagraphStyle:
         self.left_indent: LeftIndent = LeftIndent(left_indent)
         self.right_indent: RightIndent = RightIndent(right_indent)
         self.builtin_style_name: BuiltInStyle = BuiltInStyle(builtin_style_name)
+        if page_break_before is not None and not isinstance(page_break_before, bool):
+            raise TypeError("page_break_before 必须为布尔值或 null")
+        self.page_break_before = page_break_before
 
     def apply_to_paragraph(  # noqa C901
         self, paragraph: Paragraph, skip: set[str] | None = None
@@ -500,7 +508,10 @@ class ParagraphStyle:
 
         # 第二步：应用其他段落格式（对齐、缩进、间距等）
         for diff in diffs:
-            if diff.diff_type == "builtin_style_name" or diff.diff_type in skip:
+            if (
+                diff.diff_type in {"builtin_style_name", "page_break_before"}
+                or diff.diff_type in skip
+            ):
                 continue
             tmp_str = ""
             match diff.diff_type:
@@ -537,8 +548,22 @@ class ParagraphStyle:
             # 更新差异项的评论为修正日志，加入结果列表
             diff.comment = tmp_str
             result.append(diff)
+        # 更换内置样式后，继承来的段前分页状态可能已改变。
+        page_break_diff = self._diff_page_break_before(paragraph)
+        if page_break_diff is not None and "page_break_before" not in skip:
+            paragraph.paragraph_format.page_break_before = self.page_break_before
+            page_break_diff.comment = "已修正段前分页"
+            result.append(page_break_diff)
         # 返回所有修正结果，便于外部查看/记录
         return result
+
+    def _diff_page_break_before(self, paragraph: Paragraph) -> DIFFResult | None:
+        if self.page_break_before is None:
+            return None
+        current = paragraph_get_page_break_before(paragraph)
+        if current == self.page_break_before:
+            return None
+        return DIFFResult("page_break_before", self.page_break_before, current)
 
     def diff_from_paragraph(self, paragraph: Paragraph) -> list[DIFFResult]:  # noqa C901
         """检查当前段落样式与给定段落样式的差异"""
@@ -671,6 +696,9 @@ class ParagraphStyle:
                     0,
                 )
             )
+        page_break_diff = self._diff_page_break_before(paragraph)
+        if page_break_diff is not None:
+            diffs.append(page_break_diff)
         return sorted(diffs, key=lambda x: x.level)
 
     @staticmethod
@@ -699,7 +727,7 @@ class ParagraphStyle:
         只需对象包含以下属性（可选，缺失则用默认值）：
           alignment, space_before, space_after, line_spacing,
           line_spacingrule, first_line_indent, left_indent,
-          right_indent, builtin_style_name
+          right_indent, builtin_style_name, page_break_before
         """
         # 定义需要的字段名（与 __init__ 参数一致）
         fields = [
@@ -712,6 +740,7 @@ class ParagraphStyle:
             "left_indent",
             "right_indent",
             "builtin_style_name",
+            "page_break_before",
         ]
 
         kwargs = {}

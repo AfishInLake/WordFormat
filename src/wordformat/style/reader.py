@@ -26,6 +26,7 @@ from wordformat.style.inheritance import (
     x_italic,
     x_left_indent,
     x_line_spacing,
+    x_page_break_before,
     x_right_indent,
     x_size_pt,
     x_space_after,
@@ -78,6 +79,11 @@ def _run_font(run, extractor):
 def paragraph_get_alignment(paragraph: Paragraph):
     """段落有效对齐方式（沿继承链）；均未设置返回 None。"""
     return _para(paragraph, x_alignment, None)
+
+
+def paragraph_get_page_break_before(paragraph: Paragraph) -> bool:
+    """沿样式继承链读取段前分页状态，未设置时不分页。"""
+    return _para(paragraph, x_page_break_before, False)
 
 
 def paragraph_get_space_before(paragraph) -> float | None:

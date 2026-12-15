@@ -32,6 +32,7 @@ class HeadingLevel1Node(_HeadingChecks, FormatNode):
                 "first_line_indent": "0字符",
                 "line_spacingrule": ["1.5倍行距", "固定值"],
                 "builtin_style_name": "Heading 1",
+                "page_break_before": None,
             },
             "font": {
                 "chinese_font_name": "黑体",
