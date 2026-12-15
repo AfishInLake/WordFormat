@@ -23,6 +23,8 @@ class BaseKeywordsNode(FormatNode):
 
     def _check_paragraph_style(self, cfg, p: bool) -> str:
         """通用段落样式检查（复用）"""
+        if self.paragraph is None:
+            return ""
         ps = ParagraphStyle.from_config(cfg)
         if p:
             issues = ps.diff_from_paragraph(self.paragraph)
@@ -40,6 +42,8 @@ class BaseKeywordsNode(FormatNode):
         拆分后第二个 run 会继承第一个 run 的所有格式（rPr），
         后续样式检查会覆盖需要修改的属性。
         """
+        if self.paragraph is None:
+            return
         label_pattern = self._get_label_split_pattern()
         if not label_pattern:
             return
@@ -112,6 +116,8 @@ class BaseKeywordsNode(FormatNode):
         """校验关键词数量（中英文共用）。"""
         from wordformat.style.comments import format_comment
 
+        if self.paragraph is None:
+            return
         keyword_text = "".join(run.text for run in self.paragraph.runs)
         keyword_list = self.extract_keywords(keyword_text)
         target = self.NODE_LABEL
@@ -135,6 +141,8 @@ class BaseKeywordsNode(FormatNode):
 
     def _handle_character_style(self, doc, rule_cfg, p: bool):
         """区分标签与内容的字符样式（中英文共用）。"""
+        if self.paragraph is None:
+            return
         cfg = self.pydantic_config
         label_style = CharacterStyle(
             font_name_cn=cfg.label.chinese_font_name,
@@ -275,6 +283,8 @@ class KeywordsCN(BaseKeywordsNode):
         """校验中文关键词末尾标点"""
         from wordformat.style.comments import format_comment
 
+        if self.paragraph is None:
+            return
         keyword_text = "".join([run.text for run in self.paragraph.runs])
         if (
             keyword_text.strip()

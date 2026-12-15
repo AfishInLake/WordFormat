@@ -49,7 +49,7 @@ def parse_markdown(md_text: str) -> list[dict[str, Any]]:
     )
     ast = md(md_text)
     result: list[dict[str, Any]] = []
-    _walk_blocks(ast, result)
+    _walk_blocks(ast if isinstance(ast, list) else [], result)
     _promote_adjacent_captions(result)
     _warn_uncaptioned_images(result)
     return result
@@ -71,7 +71,9 @@ def _promote_adjacent_captions(items: list[dict[str, Any]]) -> None:
     """
     for idx, item in enumerate(items):
         category = item.get("category")
-        mapping = _CAPTION_NEIGHBOR_ORDER.get(category)
+        mapping = (
+            _CAPTION_NEIGHBOR_ORDER.get(category) if category is not None else None
+        )
         if mapping is None:
             continue
         (caption_category, label), neighbors = mapping

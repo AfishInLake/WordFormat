@@ -167,6 +167,8 @@ def _finalize_and_save(ctx: FormatContext, source_path: str, save_dir: str) -> s
     ensure_directory_exists(save_dir)
     filename = get_file_name(source_path)
     out_path = Path(save_dir) / f"{filename}--生成版.docx"
+    if ctx.document is None:
+        raise RuntimeError("文档尚未加载，无法保存")
     ctx.document.save(str(out_path))
     logger.info(f"保存文件到 {out_path}")
     return str(out_path)

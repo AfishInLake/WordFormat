@@ -136,6 +136,7 @@ class ParagraphAlignmentStage:
         return bool(value.get("exists") or value.get("sync_skip"))
 
     def process(self, ctx: FormatContext) -> FormatContext:
+        assert ctx.document is not None, "文档尚未加载"
         nodes = self._flatten_tree_nodes(ctx.root_node)
         # 表格节点（exists/sync_skip）不绑定段落，因此不参与 zip 计数
         paragraph_nodes = [n for n in nodes if not self._is_detached_table(n)]
@@ -379,6 +380,7 @@ class StyleDefinitionFixStage:
             logger.debug(f"已修正样式定义: {eng_style_name}")
 
     def process(self, ctx: FormatContext) -> FormatContext:
+        assert ctx.document is not None, "文档尚未加载"
         if not ctx.check:
             self._fix_all_style_definitions(ctx.document, ctx.config_model)
         return ctx
@@ -486,6 +488,7 @@ class FormattingExecutionStage:
             config=ctx.config_model,
             check=ctx.check,
         )
+        assert ctx.root_node is not None, "文档树尚未构建"
         self.apply_format_check_to_all_nodes(
             ctx.root_node,
             ctx.document,
@@ -546,6 +549,7 @@ class DocumentSavingStage:
         suffix = "--标注版.docx" if ctx.check else "--修改版.docx"
         out_path = Path(ctx.save_dir) / f"{filename}{suffix}"
 
+        assert ctx.document is not None, "文档尚未加载"
         ctx.document.save(str(out_path))
         logger.info(f"保存文件到 {out_path}")
         ctx.output_path = str(out_path)

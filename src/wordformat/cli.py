@@ -323,9 +323,10 @@ wordf startapi -H 127.0.0.1 -p 8000
     # 解析参数
     args = parser.parse_args()
 
-    # 只在需要输出目录的命令中创建目录
+    # 只在需要输出目录的命令中创建目录（startapi 等子命令没有 -o 参数）
+    _output_arg = getattr(args, "o", None)
+    output_dir = Path(_output_arg) if _output_arg else Path.cwd()
     if args.mode in ["gj", "cf", "af", "md"]:
-        output_dir = Path(args.o)
         output_dir.mkdir(parents=True, exist_ok=True)
 
     # ==============================

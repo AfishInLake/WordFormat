@@ -65,6 +65,8 @@ class AbstractTitleContentCN(FormatNode):
         return m.end() if m else 0
 
     def _base(self, doc, p: bool, r: bool):
+        if self.paragraph is None:
+            return
         cfg = self.pydantic_config
         # 混合节点的cfg有两个值，遂需要重新组装
         # 段落样式选择content样式
@@ -136,6 +138,8 @@ class AbstractContentCN(FormatNode):
     DEFAULTS = deep_merge(BASE_FORMAT, {"paragraph": {"alignment": "两端对齐"}})
 
     def _base(self, doc, p: bool, r: bool):
+        if self.paragraph is None:
+            return
         cfg = self.pydantic_config
         ps = ParagraphStyle.from_config(cfg)
         if p:
@@ -221,10 +225,12 @@ class AbstractTitleContentEN(FormatNode):
         m = re.match(r"abstract", full_text, re.IGNORECASE)
         return m.end() if m else 0
 
-    def _base(self, doc, p: bool, r: bool):
+    def _base(self, doc, p: bool, r: bool):  # noqa: C901
         """
         设置 摘要 样式
         """
+        if self.paragraph is None:
+            return
         # 混合节点的cfg有两个值，遂需要重新组装
         # 段落样式选择content样式
         # 字体样式"摘要"选择title，"正文"选择content
@@ -325,6 +331,8 @@ class AbstractContentEN(FormatNode):
     )
 
     def _base(self, doc, p: bool, r: bool):
+        if self.paragraph is None:
+            return
         cfg = self.pydantic_config
         ps = ParagraphStyle.from_config(cfg)
         if p:

@@ -371,7 +371,7 @@ def _compose_summary(root_node, document, config_model) -> str:
         # 处理混合节点：AbstractTitleContentCN/EN 的子 BodyText 是摘要正文
         if isinstance(node, AbstractTitleContentCN):
             for child in node.children:
-                cp = child.paragraph
+                cp = getattr(child, "paragraph", None)
                 if cp and cp.text.strip():
                     cnt = count_chinese_chars(cp.text.strip())
                     sections["abstract_cn_chars"] = (
@@ -379,7 +379,7 @@ def _compose_summary(root_node, document, config_model) -> str:
                     )
         elif isinstance(node, AbstractTitleContentEN):
             for child in node.children:
-                cp = child.paragraph
+                cp = getattr(child, "paragraph", None)
                 if cp and cp.text.strip():
                     cnt = len(cp.text.strip().split())
                     sections["abstract_en_words"] = (

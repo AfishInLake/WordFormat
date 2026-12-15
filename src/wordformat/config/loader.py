@@ -68,6 +68,8 @@ class LazyConfig:
         self._config_path = config_path
 
     def load(self):
+        if self._config_path is None:
+            raise RuntimeError("config path not set, call init first")
         return load_config(self._config_path)
 
     def get(self):

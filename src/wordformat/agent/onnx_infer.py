@@ -12,7 +12,7 @@
 import json
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import numpy as np
 from loguru import logger
@@ -23,16 +23,22 @@ from wordformat.settings import (
     ONNX_INTRA_OP_THREADS,
 )
 
+if TYPE_CHECKING:
+    from importlib.abc import Traversable
+
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+
 # ===== 全局缓存（懒加载，初始为 None）=====
-_tokenizer: Optional["Tokenizer"] = None  # noqa: F821
-_ort_sess: Optional["ort.InferenceSession"] = None  # noqa: F821
+_tokenizer: Optional["Tokenizer"] = None
+_ort_sess: Optional["ort.InferenceSession"] = None
 _id2label: Optional[Dict[int, str]] = None
 _model_info: Optional[dict] = None
 _model_lock = threading.Lock()
 MAX_LENGTH = 128
 
 
-def _get_model_dir(domain: str = "thesis"):
+def _get_model_dir(domain: str = "thesis") -> "Traversable":
     """解析模型目录：领域包内 model/ 子目录优先（约定优于配置），
     回退默认 data/model（论文模型沿用现有路径）。
     尚未被 _load_model 使用（推理侧仍为单模型全局缓存）；首个带独立模型的
@@ -46,7 +52,7 @@ def _get_model_dir(domain: str = "thesis"):
     return files("wordformat.data.model")
 
 
-def _domain_model_dir(domain: str) -> Optional[object]:
+def _domain_model_dir(domain: str) -> "Traversable | None":
     """按领域解析模型目录：领域包内 model/ 子目录（含 model_info.json 才算）。
 
     新领域只需要在 domains/<name>/model/ 下放置模型文件与元数据，
@@ -72,7 +78,7 @@ def _read_model_info(domain: str) -> Optional[dict]:
     if local is None:
         return None
     try:
-        with open(local.joinpath("model_info.json"), encoding="utf-8") as f:
+        with open(str(local.joinpath("model_info.json")), encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return None
@@ -119,18 +125,19 @@ def _load_model_locked() -> None:
     from tokenizers import Tokenizer
 
     model_dir = _get_model_dir()
-    with open(model_dir.joinpath("model_info.json"), encoding="utf-8") as f:
-        _model_info = json.load(f)
+    with open(str(model_dir.joinpath("model_info.json")), encoding="utf-8") as f:
+        info = json.load(f)
+    _model_info = info
 
-    onnx_name = _model_info.get("onnx") or _model_info["fp32_onnx"]
+    onnx_name = info.get("onnx") or info["fp32_onnx"]
     onnx_path = str(model_dir.joinpath(onnx_name))
     logger.info(
         f"首次调用，正在加载模型：{onnx_path} "
-        f"(base={_model_info.get('base_model')}, quantized={_model_info.get('quantized')})"
+        f"(base={info.get('base_model')}, quantized={info.get('quantized')})"
     )
 
     _tokenizer = Tokenizer.from_file(str(model_dir.joinpath("tokenizer.json")))
-    MAX_LENGTH = int(_model_info.get("max_length", 128))
+    MAX_LENGTH = int(info.get("max_length", 128))
 
     ort_options = ort.SessionOptions()
     ort_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -154,7 +161,7 @@ def _load_model_locked() -> None:
             onnx_path, sess_options=ort_options, providers=["CPUExecutionProvider"]
         )
 
-    with open(model_dir.joinpath("id2label.json"), encoding="utf-8") as f:
+    with open(str(model_dir.joinpath("id2label.json")), encoding="utf-8") as f:
         _id2label = {int(k): v for k, v in json.load(f).items()}
 
 

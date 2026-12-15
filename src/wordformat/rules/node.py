@@ -107,12 +107,12 @@ class FormatNode(TreeNode):
         self,
         value,
         level: int | float,
-        paragraph: Paragraph = None,
-        expected_rule: dict[str, Any] = None,
+        paragraph: Paragraph | None = None,
+        expected_rule: dict[str, Any] | None = None,
     ):
         super().__init__(value=value)
         self.level: int | float = level
-        self.paragraph: Paragraph = paragraph
+        self.paragraph: Paragraph | None = paragraph
         self.expected_rule = expected_rule
         self._comment_texts: list[tuple] = []
         # 行内强调（粗体/斜体/代码/链接）保护：由 DocumentCreationStage 标记，
@@ -124,7 +124,7 @@ class FormatNode(TreeNode):
         """返回当前节点的合并配置（DotDict）。"""
         return self._config
 
-    def update_paragraph(self, paragraph: Paragraph | dict):
+    def update_paragraph(self, paragraph: Paragraph):
         self.paragraph = paragraph
 
     def _base(self, doc, p: bool, r: bool):
@@ -241,7 +241,7 @@ class FormatNode(TreeNode):
 
     def _handle_character_style(self, doc, rule_cfg, p: bool):  # noqa C901
         """默认字符样式检查/应用。配置需包含 chinese_font_name 等格式字段。"""
-        if not self.paragraph.runs:
+        if self.paragraph is None or not self.paragraph.runs:
             return
         from wordformat.style.diff import CharacterStyle
         from wordformat.style.reader import run_get_font_size_pt
@@ -265,7 +265,9 @@ class FormatNode(TreeNode):
             if run.text.strip():
                 size = run_get_font_size_pt(run)
                 lengths[size] = lengths.get(size, 0) + len(run.text.strip())
-        dominant_size = max(lengths, key=lengths.get) if len(lengths) > 1 else None
+        dominant_size = (
+            max(lengths, key=lambda k: lengths[k]) if len(lengths) > 1 else None
+        )
         for run in self.paragraph.runs:
             if not run.text.strip():
                 continue
@@ -350,7 +352,7 @@ class FormatNode(TreeNode):
 
     def _flush_comments(self, doc: Document) -> None:
         """将缓冲的批注按锚点分组写入。段落级合并为一条，run 级按 run 分开。"""
-        if not self._comment_texts or not self.paragraph.runs:
+        if not self._comment_texts or self.paragraph is None or not self.paragraph.runs:
             self._comment_texts.clear()
             return
         groups = self._group_comments()
@@ -359,6 +361,8 @@ class FormatNode(TreeNode):
 
     def _group_comments(self) -> dict[tuple, tuple[tuple, list[str]]]:
         """按 runs 分组批注文本。段落级用 ('__para__',)，run 级用索引 i。"""
+        if self.paragraph is None:
+            return {}
         para_runs = list(self.paragraph.runs)
         groups: dict[tuple, tuple[tuple, list[str]]] = {}
 
@@ -428,7 +432,7 @@ class FormatNode(TreeNode):
         self._base(doc, p=False, r=False)
         self._run_rules(doc, p=False)
 
-    def apply_replace(self, doc: Document = None) -> bool:
+    def apply_replace(self, doc: Document | None = None) -> bool:
         """替换段落文本内容（由 JSON 的 replace 字段驱动）。
 
         仅当 self.value 为 dict 且包含 "replace" 字段时执行替换；
@@ -480,6 +484,8 @@ class FormatNode(TreeNode):
         """移除段落内所有手动换行符 <w:br/>（Shift+Enter）。"""
         from docx.oxml.ns import qn
 
+        if self.paragraph is None:
+            return
         for r_elem in self.paragraph._element.findall(qn("w:r")):
             for br in r_elem.findall(qn("w:br")):
                 r_elem.remove(br)

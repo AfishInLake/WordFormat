@@ -7,7 +7,7 @@ from wordformat.base import DocxBase
 
 
 def set_tag_main(
-    docx_path: str, configpath: str = None, domain: str = "thesis"
+    docx_path: str, configpath: str | None = None, domain: str = "thesis"
 ) -> list[dict]:
     """
     此入口用来生成段落文本标记，返回json数据

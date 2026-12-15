@@ -203,7 +203,7 @@ async def api_generate_json(
     _ensure_dirs()
 
     try:
-        filename = docx_file.filename.lower()
+        filename = (docx_file.filename or "").lower()
         if not filename.endswith(".docx"):
             return OperationResult(
                 code=400,

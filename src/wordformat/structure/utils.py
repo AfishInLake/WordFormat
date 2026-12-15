@@ -13,7 +13,7 @@ from wordformat.tree import bfs_walk
 def find_and_modify_first(root: FormatNode, condition: Callable[[FormatNode], bool]):
     """BFS 查找第一个满足 condition 的节点并返回。"""
     for node in bfs_walk(root):
-        if condition(node):
+        if isinstance(node, FormatNode) and condition(node):
             return node
     return None
 

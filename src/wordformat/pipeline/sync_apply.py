@@ -170,7 +170,8 @@ def _is_body_reference(p_el, document) -> bool:
     if p_el is None:
         return False
     try:
-        style_name = Paragraph(p_el, document._body).style.name or ""
+        style = Paragraph(p_el, document._body).style
+        style_name = getattr(style, "name", None) or ""
     except (AttributeError, KeyError):
         return False
     return not style_name.startswith(_NON_BODY_STYLE_PREFIXES)

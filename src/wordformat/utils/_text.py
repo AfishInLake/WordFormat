@@ -1,6 +1,7 @@
 """文本工具：CJK 字符检测、编号文字、题注解析。"""
 
 import re
+from typing import Any, cast
 
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
@@ -55,7 +56,7 @@ def get_paragraph_numbering_text(paragraph: Paragraph) -> str:
 
     # 获取 numbering part
     try:
-        numbering_part = paragraph.part.numbering_part
+        numbering_part = cast("Any", paragraph.part).numbering_part
     except (AttributeError, KeyError, NotImplementedError):
         return ""
 

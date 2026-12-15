@@ -176,6 +176,8 @@ class FigureImage(FormatNode):
 
         self._try_insert_image()
 
+        if self.paragraph is None:
+            return
         cfg = self.pydantic_config
         align_cfg = cfg.alignment or "居中对齐"
         align_values = align_cfg if isinstance(align_cfg, list) else [align_cfg]

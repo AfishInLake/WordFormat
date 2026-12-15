@@ -13,13 +13,15 @@ from wordformat._version import __version__ as VERSION  # noqa: F401
 
 load_dotenv()
 
+_base_dir_env = os.getenv("WORDFORMAT_BASE_DIR")
+
 # 设置工作目录
 if getattr(sys, "frozen", False):
     # 打包为可执行文件时，使用可执行文件所在目录
     BASE_DIR = Path(sys.executable).parent
-elif os.getenv("WORDFORMAT_BASE_DIR"):
+elif _base_dir_env:
     # 支持通过环境变量自定义工作目录
-    BASE_DIR = Path(os.getenv("WORDFORMAT_BASE_DIR")).resolve()
+    BASE_DIR = Path(_base_dir_env).resolve()
 else:
     # 开发模式：从 settings.py 位置向上查找项目根目录
     # （包含 pyproject.toml 或 .git 的目录）

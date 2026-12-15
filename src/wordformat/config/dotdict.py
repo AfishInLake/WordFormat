@@ -1,6 +1,7 @@
 """轻量级点号访问字典，替代 Pydantic 模型做配置容器。"""
 
 import difflib
+from typing import Any
 
 from loguru import logger
 
@@ -37,7 +38,7 @@ class DotDict(dict):
     cfg.chinese_title.font_size 等价于 cfg["chinese_title"]["font_size"]
     """
 
-    def __getattr__(self, key: str):
+    def __getattr__(self, key: str) -> Any:
         try:
             val = self[key]
         except KeyError:

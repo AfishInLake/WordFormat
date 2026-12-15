@@ -13,6 +13,7 @@ import latex2mathml.converter
 import mathml2omml
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsmap, qn
+from docx.oxml.xmlchemy import BaseOxmlElement
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -111,7 +112,7 @@ def _post_process(omath) -> None:
 # ---------------------------------------------------------------------------
 
 
-def latex_to_omath(latex: str) -> OxmlElement | None:
+def latex_to_omath(latex: str) -> BaseOxmlElement | None:
     """Parse a LaTeX math expression into an ``m:oMath`` OMML element.
 
     Returns ``None`` if the string is empty or parsing fails.
@@ -130,7 +131,7 @@ def latex_to_omath(latex: str) -> OxmlElement | None:
         return None
 
 
-def latex_to_omath_para(latex: str) -> OxmlElement | None:
+def latex_to_omath_para(latex: str) -> BaseOxmlElement | None:
     """Parse LaTeX into an ``m:oMathPara`` element (for display / block math)."""
     om = latex_to_omath(latex)
     if om is None:

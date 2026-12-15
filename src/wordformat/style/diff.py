@@ -185,10 +185,10 @@ class DIFFResult:
         comment: 评论
     """
 
-    diff_type: str = None
+    diff_type: str | None = None
     expected_value: Any = None
     current_value: Any = None
-    comment: str = None
+    comment: str | None = None
     level: int = 0
 
     def __str__(self):
@@ -411,16 +411,20 @@ class CharacterStyle:
                     run.underline = diff.expected_value
                     tmp_str = f"下划线修正，原：{'有下划线' if diff.current_value else '无下划线'};"
                 case "font_size":
-                    self.font_size.format(docx_obj=run)
+                    if self.font_size is not None:
+                        self.font_size.format(docx_obj=run)
                     tmp_str = f"字号修正:{str(self.font_size)};"
                 case "font_color":
-                    self.font_color.format(docx_obj=run)
+                    if self.font_color is not None:
+                        self.font_color.format(docx_obj=run)
                     tmp_str = f"字体颜色修正:{str(self.font_color)};"
                 case "font_name_cn":
-                    self.font_name_cn.format(docx_obj=run)
+                    if self.font_name_cn is not None:
+                        self.font_name_cn.format(docx_obj=run)
                     tmp_str = f"中文字体修正：{str(self.font_name_cn)};"
                 case "font_name_en":
-                    self.font_name_en.format(docx_obj=run)
+                    if self.font_name_en is not None:
+                        self.font_name_en.format(docx_obj=run)
                     tmp_str = f"英文字体修正：{str(self.font_name_en)};"
                 case _:
                     logger.warning(f"未知的 diff_type: {diff.diff_type}")
@@ -440,11 +444,12 @@ class CharacterStyle:
 
         t = []
         for diff in value:
-            if not getattr(warnings, diff.diff_type, True):
+            diff_type = diff.diff_type or ""
+            if not getattr(warnings, diff_type, True):
                 continue
-            prop = CHAR_DIFF_LABELS.get(diff.diff_type, diff.diff_type)
-            actual = _format_char_value(diff.diff_type, diff.current_value)
-            standard = _format_char_value(diff.diff_type, diff.expected_value)
+            prop = CHAR_DIFF_LABELS.get(diff_type, diff_type)
+            actual = _format_char_value(diff_type, diff.current_value)
+            standard = _format_char_value(diff_type, diff.expected_value)
             t.append(format_comment(target, prop, actual, standard))
         return "\n".join(t)
 
@@ -501,7 +506,7 @@ class ParagraphStyle:
         self.space_after_options: list[SpaceAfter] = [
             SpaceAfter(v) for v in after_values
         ]
-        self.line_spacing: LineSpacing | float = LineSpacing(line_spacing)
+        self.line_spacing: LineSpacing = LineSpacing(line_spacing)
         rule_values = _as_option_values(line_spacingrule)
         self.line_spacingrule: LineSpacingRule = LineSpacingRule(rule_values[0])
         self.line_spacingrule_options: list[LineSpacingRule] = [
@@ -790,11 +795,12 @@ class ParagraphStyle:
 
         t = []
         for diff in value:
-            if not getattr(warnings, diff.diff_type, True):
+            diff_type = diff.diff_type or ""
+            if not getattr(warnings, diff_type, True):
                 continue
-            prop = PARA_DIFF_LABELS.get(diff.diff_type, diff.diff_type)
-            actual = _format_para_value(diff.diff_type, diff.current_value)
-            standard = _format_para_value(diff.diff_type, diff.expected_value)
+            prop = PARA_DIFF_LABELS.get(diff_type, diff_type)
+            actual = _format_para_value(diff_type, diff.current_value)
+            standard = _format_para_value(diff_type, diff.expected_value)
             t.append(format_comment(target, prop, actual, standard))
         return "\n".join(t)
 

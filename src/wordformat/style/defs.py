@@ -5,7 +5,7 @@
 import re
 from abc import abstractmethod
 from enum import Enum
-from typing import Callable, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple, cast
 
 import webcolors
 from docx.enum.style import WD_STYLE_TYPE
@@ -44,6 +44,8 @@ class UnitEnumMeta(type):
     枚举元类：解析Meta类中的单位函数，绑定到枚举类
     """
 
+    _meta_funcs: dict[str, Any] = {}
+
     def __new__(cls, name: str, bases: tuple, attrs: dict):
         # 1. 收集父类已有的 _meta_funcs
         inherited_meta_funcs = {}
@@ -76,13 +78,21 @@ class UnitLabelEnum(metaclass=UnitEnumMeta):
     """
 
     _LABEL_MAP = {}
+    _meta_funcs: dict[str, Any] = {}
+    value: Any
+    original_unit: str | None
+    unit_ch: str | None
+    _rel_value: Any
+    _rel_unit: str | None
+    extract_unit_result: Any
 
     @classmethod
     def _missing_(cls, value):
         """处理非预定义枚举值（如自定义样式名、任意字体名）。"""
         member = object.__new__(cls)
-        member._name_ = str(value)
-        member._value_ = value
+        member_any = cast("Any", member)
+        member_any._name_ = str(value)
+        member_any._value_ = value
         member.__init__(value)
         return member
 
@@ -152,6 +162,8 @@ class UnitLabelEnum(metaclass=UnitEnumMeta):
         Returns:
             function 返回一个可迭代对象，由 format 调用
         """
+        if self._rel_unit is None:
+            return None
         return self._meta_funcs.get(self._rel_unit, None)
 
     def format(self, docx_obj: Paragraph | Run, **kwargs):
@@ -322,6 +334,10 @@ class FontColor(UnitLabelEnum):
     @property
     def rel_value(self):
         return self._parse_color(self.value)
+
+    @rel_value.setter
+    def rel_value(self, value):
+        self._rel_value = value
 
     @staticmethod
     def _is_hex(color_spec: str) -> bool:
@@ -737,7 +753,7 @@ class BuiltInStyle(UnitLabelEnum):
             docx_obj.style = style_name
         except KeyError:
             # 样式不存在，创建新样式
-            doc = docx_obj.part.document
+            doc = cast("Any", docx_obj.part).document
             ensure_style_exists(doc, style_name)
             docx_obj.style = style_name
 

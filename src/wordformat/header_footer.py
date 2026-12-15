@@ -295,7 +295,7 @@ def _resolve_length_cm(label) -> Optional[float]:
     text = str(label).strip()
     result = extract_unit_from_string(text)
     if result.is_valid and result.value is not None:
-        factor = CM_PER_UNIT.get(result.standard_unit)
+        factor = CM_PER_UNIT.get(result.standard_unit or "")
         if factor is not None:
             return result.value * factor
     # 无单位纯数字：约定按 cm
@@ -430,6 +430,8 @@ def _apply_page_number_type(section, cfg: dict):
     if expected_start is None and not expected_fmt:
         return
     node = _pg_num_type(section, create=True)
+    if node is None:
+        return
     if expected_start is not None:
         node.set(qn("w:start"), str(expected_start))
     if expected_fmt:

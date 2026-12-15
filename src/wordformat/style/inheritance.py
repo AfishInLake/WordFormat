@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING, WD_UNDERLINE
 from docx.oxml.ns import qn
 from loguru import logger
@@ -296,7 +298,7 @@ class StyleResolver:
     """按继承链解析段落/run 的有效格式属性；每文档构建一次并缓存。"""
 
     def __init__(self, document=None):
-        self._by_id: dict[str, object] = {}
+        self._by_id: dict[str, Any] = {}
         self._rpr_default = None
         self._ppr_default = None
         self._default_para_style_id: str | None = None
@@ -403,7 +405,7 @@ class StyleResolver:
         yield self._ppr_default
 
     # -- 解析 --
-    def _resolve(self, sources, extractor):
+    def _resolve(self, sources, extractor) -> Any:
         """遍历源链，用 extractor 提取第一个非 _MISS 的值。"""
         for src in sources:
             if src is None:

@@ -68,6 +68,7 @@ class DocumentCreationStage:
 
     def process(self, ctx: FormatContext) -> FormatContext:
         ctx.document = Document()
+        assert ctx.root_node is not None, "文档树尚未构建"
         nodes = self._flatten_tree_nodes(ctx.root_node)
         inline_cfg = self._inline_config(ctx)
         logger.info(f"开始创建文档，共 {len(nodes)} 个节点")

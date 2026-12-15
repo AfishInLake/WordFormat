@@ -16,6 +16,7 @@ import re
 
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.shared import Cm, Inches, Mm, Pt
 from loguru import logger
 
@@ -539,7 +540,7 @@ def _build_numbering_level(
     level_config,
     ilvl: int,
     headings_config,
-) -> "OxmlElement":
+) -> BaseOxmlElement:
     """构建单个 w:lvl 元素，供标题和参考文献共用。
 
     Args:

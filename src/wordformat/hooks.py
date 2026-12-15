@@ -62,7 +62,7 @@ class HookRegistry:
     # ------------------------------------------------------------------
     # 注册
     # ------------------------------------------------------------------
-    def register(self, event: str, callback: Callable, name: str = None) -> None:
+    def register(self, event: str, callback: Callable, name: str | None = None) -> None:
         """注册事件回调，重复注册同一回调会被追加调用。
 
         Args:
@@ -162,7 +162,7 @@ class HookRegistry:
         """返回已注册回调的事件名列表。"""
         return [e for e, cbs in self._callbacks.items() if cbs]
 
-    def registered_callbacks(self, event: str = None) -> List[tuple]:
+    def registered_callbacks(self, event: str | None = None) -> List[tuple]:
         """返回 (名称, 回调) 列表；event 为 None 时返回全部事件。"""
         if event is not None:
             return list(self._callbacks.get(event, []))

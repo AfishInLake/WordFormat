@@ -9,6 +9,8 @@
 不再各自手写样式回退，避免漏掉继承链。新增属性只需在 inheritance.py 加一个提取器。
 """
 
+from typing import Any
+
 from docx.enum.text import WD_LINE_SPACING
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.text.paragraph import Paragraph
@@ -41,7 +43,7 @@ def _real_elem(obj) -> bool:
     return isinstance(getattr(obj, "_element", None), BaseOxmlElement)
 
 
-def _para(paragraph, extractor, default=None):
+def _para(paragraph, extractor, default=None) -> Any:
     """沿继承链解析段落属性，无效段落/Mock 返回 default，异常降级同 default。"""
     if not _real_elem(paragraph):
         return default
@@ -54,7 +56,7 @@ def _para(paragraph, extractor, default=None):
         return default
 
 
-def _run(run, extractor, default=None):
+def _run(run, extractor, default=None) -> Any:
     """沿继承链解析 run 字符属性，无效 run/Mock 返回 default，异常降级同 default。"""
     if not _real_elem(run):
         return default
@@ -65,7 +67,7 @@ def _run(run, extractor, default=None):
         return default
 
 
-def _run_font(run, extractor):
+def _run_font(run, extractor) -> Any:
     """沿继承链解析 run 字体名（含主题字体兑现），无效/异常返回 None。"""
     if not _real_elem(run):
         return None
@@ -137,7 +139,7 @@ def paragraph_get_builtin_style_name(paragraph: Paragraph) -> str:
     style = paragraph.style
     if style is None:
         return ""
-    return style.name.lower()
+    return (style.name or "").lower()
 
 
 # ── 字符级 ────────────────────────────────────────────────────────
