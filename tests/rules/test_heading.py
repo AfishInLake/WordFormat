@@ -379,3 +379,89 @@ class TestHeadingLevelNodes:
 
 
 # ==================== (o) set_style.py 额外覆盖测试 ====================
+
+
+# ==================== (p) 首个一级标题豁免（page_break_skip_first） ====================
+
+
+class _StubNode:
+    def __init__(self, node_type="", category="body_text", children=()):
+        self.NODE_TYPE = node_type
+        self.value = {"category": category}
+        self.children = list(children)
+
+
+def _mark_first(*nodes):
+    """按文档顺序对一组一级标题节点执行真实标记逻辑。"""
+    from wordformat.pipeline.stages import mark_first_heading_level1
+
+    mark_first_heading_level1(_StubNode(children=nodes))
+    return nodes
+
+
+def _heading_l1(doc, text):
+    p = doc.add_paragraph(text)
+    return p, HeadingLevel1Node(value=p, level=1, paragraph=p)
+
+
+def test_first_heading_marker_sets_only_first(doc):
+    _, a = _heading_l1(doc, "第一章 绪论")
+    _, b = _heading_l1(doc, "第二章 方法")
+    _mark_first(a, b)
+    assert a.is_first_heading_l1 is True
+    assert b.is_first_heading_l1 is False
+
+
+def test_first_heading_marker_skips_non_formatted_subtree():
+    """目录/封面等 skip_children 子树里的残留标题不算“首个一级标题”。"""
+    from wordformat.pipeline.stages import mark_first_heading_level1
+
+    hidden = _StubNode(node_type="headings.level_1")
+    other = _StubNode(category="other", children=[hidden])
+    real_first = _StubNode(node_type="headings.level_1")
+    mark_first_heading_level1(_StubNode(children=[other, real_first]))
+    assert not hasattr(hidden, "is_first_heading_l1")
+    assert real_first.is_first_heading_l1 is True
+
+
+def test_skip_first_exempts_first_heading_apply(doc):
+    doc.add_paragraph("正文")
+    first, n1 = _heading_l1(doc, "第一章 绪论")
+    second, n2 = _heading_l1(doc, "第二章 方法")
+    _mark_first(n1, n2)
+    config = {"headings": {"level_1": {
+        "page_break_before": True, "page_break_skip_first": True}}}
+    for node in (n1, n2):
+        node.load_config(config)
+        node.apply_format(doc)
+    assert first.paragraph_format.page_break_before is None
+    assert second.paragraph_format.page_break_before is True
+
+
+def test_skip_first_check_ignores_first_heading(doc):
+    doc.add_paragraph("正文")
+    _, n1 = _heading_l1(doc, "第一章 绪论")
+    _, n2 = _heading_l1(doc, "第二章 方法")
+    _mark_first(n1, n2)
+    config = {"headings": {"level_1": {
+        "page_break_before": True, "page_break_skip_first": True}}}
+    for node in (n1, n2):
+        node.load_config(config)
+    with patch.object(n1, "add_comment") as c1, patch.object(n2, "add_comment") as c2:
+        n1.check_format(doc)
+        n2.check_format(doc)
+    assert not any(
+        "段前分页" in str(call.kwargs.get("text", "")) for call in c1.call_args_list
+    )
+    assert any(
+        "段前分页" in str(call.kwargs.get("text", "")) for call in c2.call_args_list
+    )
+
+
+def test_skip_first_off_by_default(doc):
+    first, n1 = _heading_l1(doc, "第一章 绪论")
+    _mark_first(n1)
+    config = {"headings": {"level_1": {"page_break_before": True}}}
+    n1.load_config(config)
+    n1.apply_format(doc)
+    assert first.paragraph_format.page_break_before is True

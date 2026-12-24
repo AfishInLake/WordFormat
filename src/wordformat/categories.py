@@ -25,6 +25,16 @@ class _StrEnum(str, Enum):
         return format(str(self.value), format_spec)
 
 
+def node_category(node) -> str:
+    """读取树节点的类别；节点 value 不是 dict 或缺少 category 时返回空串。
+
+    节点 value 既可能是结构化 dict，也可能是旧的段落对象/字符串，
+    统一在此处做防御，避免各调用方重复写 ``isinstance(value, dict)``。
+    """
+    value = getattr(node, "value", None)
+    return value.get("category", "") if isinstance(value, dict) else ""
+
+
 class Category(_StrEnum):
     """文档结构类别。"""
 
