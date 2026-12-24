@@ -54,9 +54,10 @@
 - [ ] 无内存泄漏风险（如大文档处理时及时释放对象）
 - [ ] 未使用不安全的反序列化（如 `pickle`、`yaml.load` 未指定 `Loader`）
 
-### 🔹 其他
-- [ ] 分支基于最新 `master` 切出，无无关提交
-- [ ] Commit 信息清晰（建议遵循 Conventional Commits，如 `feat: add table caption check`）
+### 🔹 分支与提交（详见 [贡献指南](https://github.com/AfishInLake/WordFormat/blob/master/docs/contributing.md)）
+- [ ] 日常功能/修复/文档分支基于最新 `dev` 切出且 PR 目标为 `dev`；仅 `hotfix/*` 或 `dev` 发布 PR 以 `master` 为目标，无无关提交
+- [ ] PR 标题与 Commit 信息符合 Conventional Commits（如 `feat: 支持表格自动编号`），且**未包含 `Co-Authored-By`**
+- [ ] 合并方式选择 **Create a merge commit**（本仓库禁止对 `master`/`dev` 使用 Squash / Rebase 合并），合并后删除源分支
 
 ---
 > 💡 温馨提示：勾选 `[x]` 表示你已确认该项。未勾选项可能成为 Review 阻塞点。
