@@ -21,6 +21,11 @@ repos:
         files: ^pyproject\.toml$
         pass_filenames: false
         always_run: false
+      - id: check-git-commit-rules
+        name: 检查分支保护与 Commit Message 规范
+        entry: python scripts/check_git_commit_rules.py
+        language: system
+        stages: [commit-msg]
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0

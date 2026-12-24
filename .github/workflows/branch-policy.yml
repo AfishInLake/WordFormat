@@ -1,0 +1,54 @@
+name: Branch Policy
+
+on:
+  pull_request:
+    branches: [master, dev]
+    types: [opened, reopened, edited, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-policy:
+    name: Branch policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: 校验 PR 来源分支与标题规范
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          echo "PR: $HEAD_REPO:$HEAD_REF -> $BASE_REF"
+
+          # 1. 标题格式检查（同源分支强制，外部 fork PR 仅提示）
+          TITLE_OK=0
+          if [[ "$PR_TITLE" =~ ^(feat|fix|refactor|docs|style|test|chore|perf|build|ci|revert)(\([^()]+\))?!\?:\ .+ ]]; then
+            TITLE_OK=1
+          fi
+
+          # 2. 分支来源限制（对所有 PR 生效，包括外部 fork：master 只收 dev 发布与 hotfix）
+          if [ "$BASE_REF" = "master" ]; then
+            if [ "$HEAD_REF" != "dev" ] && [[ "$HEAD_REF" != hotfix/* ]]; then
+              echo "::error::本仓库要求 dev 开发、master 只发布。合并到 master 的 PR 只能来自 dev 或 hotfix/*（当前来源：$HEAD_REF）。请点 PR 页面右上角 Edit 将目标分支改为 dev，或将分支变基到 dev 后重提。详见 docs/contributing.md「从 master 误切分支了怎么办」。"
+              exit 1
+            fi
+          elif [ "$BASE_REF" = "dev" ] && [ "$HEAD_REF" = "master" ]; then
+            echo "::error::禁止从 master 分支提 PR 合并到 dev（会带入发布历史）。请从最新 dev 切出 feature/* 或 fix/* 分支后再提 PR。"
+            exit 1
+          fi
+
+          # 3. PR 标题格式检查（本仓库内分支硬拦截，外部 fork 仅提示）
+          if [ "$HEAD_REPO" = "$REPO" ]; then
+            if [ "$TITLE_OK" -ne 1 ]; then
+              echo "::error::PR 标题需符合 Conventional Commits，例如 'feat: 支持标题段前分页' 或 'fix(caption): 修正题注编号'。允许的 type：feat/fix/refactor/docs/style/test/chore/perf/build/ci/revert，冒号后需有空格。"
+              exit 1
+            fi
+          elif [ "$TITLE_OK" -ne 1 ]; then
+            echo "::warning::建议 PR 标题采用 Conventional Commits 格式（如 'fix: xxx'），便于生成规范合并信息。"
+          fi
+
+          echo "分支来源与标题规范检查通过。"
