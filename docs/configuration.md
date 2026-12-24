@@ -165,6 +165,7 @@ headings:
     bold: false
     builtin_style_name: 'Heading 1'
     # page_break_before: true  # 需要每章另起一页时启用
+    # page_break_skip_first: true  # 首个一级标题豁免（首章紧跟目录分节符 / md 首行是文档标题）
 
   level_2:
     <<: *global_format
@@ -188,6 +189,8 @@ headings:
 ```
 
 设置对应标题级别的 `page_break_before: true` 后，应用模式会启用 Word 的「段前分页」，让标题从新页开始。`false` 可覆盖从 Word 样式继承的段前分页。省略该字段或设置为 `null` 时，不检查或修改这个属性。
+
+一级标题可同时设置 `page_break_skip_first: true`（默认 `false`）：文档内**第一个一级标题**（按结构顺序、跳过目录/封面等不参与格式化的子树）不参与段前分页的检查与修改。适用于首章紧跟目录后的分节符、或 Markdown 首行是文档标题的场景，避免误报和在首行前插入空白页；从第二个一级标题起照常检查/应用。
 
 ### 5. 正文段落格式（body）
 论文正文主体内容格式，直接继承全局格式，无需重复定义。节点路径是 `body.text`。
@@ -510,6 +513,7 @@ header_footer:
 | first_line_indent | 首行缩进（正值）/ 悬挂缩进（负值） | 字符/磅/毫米/厘米/英寸 | 2字符、-2.2字符 |
 | builtin_style_name | Word内置样式名 | - | 正文、Heading 1、Heading 2、题注 |
 | page_break_before | 段前分页 | - | true、false、null（默认，不检查不修改） |
+| page_break_skip_first | 首个一级标题豁免段前分页检查/修改（仅 `headings.level_1`） | - | true、false（默认） |
 
 ### 字符格式字段
 | 配置项 | 说明 | 可选值 |

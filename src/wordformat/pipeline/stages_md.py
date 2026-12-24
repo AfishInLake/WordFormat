@@ -1,7 +1,3 @@
-#! /usr/bin/env python
-# @Time    : 2026/7/12
-# @Author  : afish
-# @File    : stages_md.py
 """Markdown → Docx 转换的 pipeline 阶段。
 
 Markdown 仅提供文本内容和文档结构（标题层级、段落划分），
@@ -9,20 +5,32 @@ Markdown 仅提供文本内容和文档结构（标题层级、段落划分）�
 图片插入、表格创建等由对应 FormatNode 子类负责。
 """
 
+from __future__ import annotations
+
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Pt
 
-from wordformat.categories import Category
+from wordformat.categories import Category, node_category
 from wordformat.config.dotdict import deep_merge, first_option
 from wordformat.log_config import logger
 from wordformat.markdown.parser import parse_markdown
 from wordformat.math.omml import latex_to_omath, latex_to_omath_para
-from wordformat.rules.node import FormatNode
 from wordformat.style.defaults import DEFAULT_CN_FONT, DEFAULT_CODE_FONT
+from wordformat.style.defs import FontSize
+from wordformat.tree import flatten_tree_nodes
 from wordformat.utils import resolve_item_text
 
-from .context import FormatContext
+if TYPE_CHECKING:
+    from wordformat.rules.node import FormatNode
+
+    from .context import FormatContext
 
 # 行内富文本默认配置（可由 YAML `inline` 段覆盖）
 _DEFAULT_INLINE_CONFIG = {
@@ -74,56 +82,70 @@ class DocumentCreationStage:
         logger.info(f"开始创建文档，共 {len(nodes)} 个节点")
 
         for node in nodes:
-            value = node.value
-            category = value.get("category", "") if isinstance(value, dict) else ""
-            # 原文档已有表格（exists）或 sync 忽略的表格不占段落槽位；
-            # 若仍建占位段，jd 会在正文中留下一个空段。
-            if (
-                category == Category.TABLE_OBJECT
-                and isinstance(value, dict)
-                and (value.get("exists") or value.get("sync_skip"))
-            ):
+            if self._is_detached_table(node.value):
                 continue
-            # jd 重建兼容：agent 编辑过的 JSON 用 replace 覆写文本（md 条目不带 replace）
-            text = resolve_item_text(value) if isinstance(value, dict) else str(value)
-            inline_marks = (
-                value.get("inline_marks", []) if isinstance(value, dict) else []
-            )
-            # replace 是显式覆写：旧 inline_marks 的文本若已不一致，丢弃标记，
-            # 否则会渲染出 replace 之前的旧文本。
-            if (
-                isinstance(value, dict)
-                and isinstance(value.get("replace"), str)
-                and inline_marks
-            ):
-                marks_text = "".join(
-                    str(seg.get("text", ""))
-                    for seg in inline_marks
-                    if isinstance(seg, dict)
-                )
-                if marks_text.strip() != text.strip():
-                    logger.warning(
-                        f"条目 {category} 的 replace 与 inline_marks 文本不一致，"
-                        "已以 replace 为准并忽略行内标记"
-                    )
-                    inline_marks = []
-            para = ctx.document.add_paragraph()
-            # figure_image: 路径留给 FigureImage._try_insert_image 处理，这里只建空段落
-            if category == Category.FIGURE_IMAGE:
-                para.add_run("")
-            elif category == Category.MATH_BLOCK:
-                self._add_math_paragraph(para, text)
-            elif self._has_math(inline_marks):
-                self._add_math_runs(para, inline_marks)
-            elif self._has_rich_marks(inline_marks):
-                self._add_inline_runs(para, inline_marks, inline_cfg)
-                # 标记内容级强调，后续字符格式化不把 bold/italic/underline 拉平
-                node.protected_inline = True
-            else:
-                para.add_run(text.strip())
-            node.paragraph = para
-
+            node.paragraph = self._create_paragraph(ctx.document, node, inline_cfg)
         return ctx
+
+    @staticmethod
+    def _is_detached_table(value) -> bool:
+        """原文档已有表格（exists）或 sync 忽略的表格不占段落槽位。
+
+        若仍建占位段，jd 会在正文中留下一个空段。
+        """
+        if not isinstance(value, dict):
+            return False
+        return value.get("category") == Category.TABLE_OBJECT and bool(
+            value.get("exists") or value.get("sync_skip")
+        )
+
+    def _create_paragraph(self, document, node: FormatNode, inline_cfg: dict):
+        """按节点类别与行内标记创建一个段落并填充内容。"""
+        value = node.value
+        category = node_category(node)
+        # jd 重建兼容：agent 编辑过的 JSON 用 replace 覆写文本（md 条目不带 replace）
+        text = resolve_item_text(value) if isinstance(value, dict) else str(value)
+        inline_marks = self._resolve_inline_marks(value, text, category)
+
+        para = document.add_paragraph()
+        if category == Category.FIGURE_IMAGE:
+            # figure_image: 路径留给 FigureImage._try_insert_image 处理，这里只建空段落
+            para.add_run("")
+        elif category == Category.MATH_BLOCK:
+            self._add_math_paragraph(para, text)
+        elif self._has_math(inline_marks):
+            self._add_math_runs(para, inline_marks)
+        elif self._has_rich_marks(inline_marks):
+            self._add_inline_runs(para, inline_marks, inline_cfg)
+            # 标记内容级强调，后续字符格式化不把 bold/italic/underline 拉平
+            node.protected_inline = True
+        else:
+            para.add_run(text.strip())
+        return para
+
+    @staticmethod
+    def _resolve_inline_marks(value, text: str, category: str) -> list[dict]:
+        """读取 inline_marks，并在 replace 与旧标记文本冲突时丢弃标记。"""
+        inline_marks = value.get("inline_marks", []) if isinstance(value, dict) else []
+        # replace 是显式覆写：旧 inline_marks 的文本若已不一致，丢弃标记，
+        # 否则会渲染出 replace 之前的旧文本。
+        if (
+            not isinstance(value, dict)
+            or not isinstance(value.get("replace"), str)
+            or not inline_marks
+        ):
+            return inline_marks
+
+        marks_text = "".join(
+            str(seg.get("text", "")) for seg in inline_marks if isinstance(seg, dict)
+        )
+        if marks_text.strip() != text.strip():
+            logger.warning(
+                f"条目 {category} 的 replace 与 inline_marks 文本不一致，"
+                "已以 replace 为准并忽略行内标记"
+            )
+            return []
+        return inline_marks
 
     @staticmethod
     def _inline_config(ctx: FormatContext) -> dict:
@@ -153,8 +175,6 @@ class DocumentCreationStage:
     @staticmethod
     def _add_math_paragraph(para, latex: str):
         """创建块级公式段落（居中显示）。"""
-        from docx.enum.text import WD_ALIGN_PARAGRAPH
-
         para.alignment = WD_ALIGN_PARAGRAPH.CENTER
         omp = latex_to_omath_para(latex)
         if omp is not None:
@@ -166,23 +186,23 @@ class DocumentCreationStage:
     def _add_math_runs(para, inline_marks: list[dict]):
         """根据 inline_marks 创建段落，数学片段渲染为 OMML 元素。"""
         for seg in inline_marks:
-            if seg.get("math"):
-                latex = seg.get("text", "")
-                if seg.get("math_display"):
-                    # 块级公式在段落中：使用 oMathPara
-                    omp = latex_to_omath_para(latex)
-                    if omp is not None:
-                        para._p.append(omp)
-                    else:
-                        para.add_run(latex)
-                else:
-                    om = latex_to_omath(latex)
-                    if om is not None:
-                        para._p.append(om)
-                    else:
-                        para.add_run(latex)
-            else:
+            if not seg.get("math"):
                 para.add_run(seg.get("text", ""))
+                continue
+            latex = seg.get("text", "")
+            if seg.get("math_display"):
+                # 块级公式在段落中：使用 oMathPara
+                omp = latex_to_omath_para(latex)
+                if omp is not None:
+                    para._p.append(omp)
+                else:
+                    para.add_run(latex)
+            else:
+                om = latex_to_omath(latex)
+                if om is not None:
+                    para._p.append(om)
+                else:
+                    para.add_run(latex)
 
     @classmethod
     def _add_inline_runs(cls, para, inline_marks: list[dict], inline_cfg: dict):
@@ -208,10 +228,6 @@ class DocumentCreationStage:
     @staticmethod
     def _apply_code_font(run, inline_cfg: dict) -> None:
         """代码片段：字体取 inline.code_font，中文字体写 eastAsia。"""
-        from docx.oxml import OxmlElement
-        from docx.oxml.ns import qn
-        from docx.shared import Pt
-
         cfg = inline_cfg.get("code_font") or {}
         en_font = cfg.get("english_font_name", DEFAULT_CODE_FONT)
         cn_font = cfg.get("chinese_font_name", DEFAULT_CN_FONT)
@@ -223,25 +239,20 @@ class DocumentCreationStage:
             rpr.insert(0, rfonts)
         rfonts.set(qn("w:eastAsia"), cn_font)
         size = first_option(cfg.get("font_size"))
-        if size:
-            from wordformat.style.defs import FontSize
-
-            try:
-                run.font.size = Pt(float(FontSize(size).rel_value))
-            except (ValueError, TypeError) as e:
-                logger.warning(f"行内代码字号解析失败，保留默认值: {size!r} ({e})")
+        if not size:
+            return
+        try:
+            run.font.size = Pt(float(FontSize(size).rel_value))
+        except (ValueError, TypeError) as e:
+            logger.warning(f"行内代码字号解析失败，保留默认值: {size!r} ({e})")
 
     @staticmethod
     def _add_hyperlink(para, text: str, url: str, inline_cfg: dict) -> None:
         """插入 w:hyperlink（外部关系），样式/颜色/下划线取 inline.link 配置。"""
-        from docx.opc.constants import RELATIONSHIP_TYPE as RT
-        from docx.oxml import OxmlElement
-        from docx.oxml.ns import qn
-
         cfg = inline_cfg.get("link") or {}
-        r_id = para.part.relate_to(url, RT.HYPERLINK, is_external=True)
+        rel_id = para.part.relate_to(url, RT.HYPERLINK, is_external=True)
         hyperlink = OxmlElement("w:hyperlink")
-        hyperlink.set(qn("r:id"), r_id)
+        hyperlink.set(qn("r:id"), rel_id)
 
         run = OxmlElement("w:r")
         rpr = OxmlElement("w:rPr")
@@ -271,12 +282,4 @@ class DocumentCreationStage:
 
     @staticmethod
     def _flatten_tree_nodes(root_node: FormatNode) -> list[FormatNode]:
-        result: list[FormatNode] = []
-
-        def dfs(node):
-            for child in node.children:
-                result.append(child)
-                dfs(child)
-
-        dfs(root_node)
-        return result
+        return flatten_tree_nodes(root_node)

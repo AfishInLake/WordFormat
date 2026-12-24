@@ -1,54 +1,49 @@
-#! /usr/bin/env python
-# @Time    : 2026/7/7 12:25
-# @Author  : afish
-# @File    : loadpipline.py
-# 加载配置、文档
+"""流水线阶段：配置加载、文档加载、建树、段落对齐、格式化执行与保存。"""
+
+from __future__ import annotations
+
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from docx import Document
-from docx.document import Document as DocumentObject
-from docx.shared import Pt, RGBColor
 
-from wordformat.categories import Category
-from wordformat.config.dotdict import first_option
+from wordformat.categories import Category, node_category
+from wordformat.config.dotdict import deep_merge
 from wordformat.config.loader import load_config
 from wordformat.config.models import NodeConfigRoot
+from wordformat.hooks import hooks
 from wordformat.log_config import logger
 from wordformat.rules.node import FormatNode
-from wordformat.settings import VOIDNODELIST
+from wordformat.settings import (
+    DEFAULT_SKIP_CHILDREN_CATEGORIES,
+    VOIDNODELIST,
+    resolve_structure_categories,
+)
 from wordformat.structure.document_builder import DocumentBuilder
-from wordformat.style.defaults import IndentSide
-from wordformat.style.defs import (
-    Alignment,
-    FirstLineIndent,
-    FontColor,
-    FontSize,
-    LeftIndent,
-    LineSpacing,
-    LineSpacingRule,
-    RightIndent,
-    SpaceAfter,
-    SpaceBefore,
-    ensure_style_exists,
-)
-from wordformat.style.writer import (
-    SetFirstLineIndent,
-    SetIndent,
-    SetSpacing,
-)
-from wordformat.style.xml_ops import (
-    ensure_pPr,
-)
-from wordformat.utils import (
-    ensure_directory_exists,
-    get_file_name,
-)
+from wordformat.tree import flatten_tree_nodes, walk_tree
+from wordformat.utils import ensure_directory_exists, get_file_name
 
-from .context import FormatContext
+from .style_definition import StyleDefinitionFixStage
+
+if TYPE_CHECKING:
+    from .context import FormatContext
+
+__all__ = [
+    "DocumentSavingStage",
+    "FormattingExecutionStage",
+    "LoadConfigStage",
+    "LoadDocxStage",
+    "ParagraphAlignmentStage",
+    "StyleDefinitionFixStage",
+    "SummaryGenerationStage",
+    "TreeBuildingStage",
+    "TreeNormalizationStage",
+    "mark_first_heading_level1",
+]
 
 
 class LoadConfigStage:
-    """加载配置pipline"""
+    """加载配置 pipeline"""
 
     def process(self, ctx: FormatContext) -> FormatContext:
         if ctx.config_path:
@@ -62,42 +57,40 @@ class LoadConfigStage:
             ctx.config_model = NodeConfigRoot()
             logger.info("未提供配置文件，使用默认配置")
 
-        # 预设 manifest 深合并：用户配置最优先，后加载预设覆盖先加载预设
-        if ctx.preset_manifests:
-            from wordformat.config.dotdict import deep_merge
-
-            merged = dict(ctx.config_model)
-            for manifest in ctx.preset_manifests:
-                merged = deep_merge(manifest, merged)
-
-            ctx.config_model = NodeConfigRoot(**merged)
+        ctx.config_model = self._merge_preset_manifests(ctx)
 
         # 配置加载完成 hook：预设可修改/补充配置
-        from wordformat.hooks import hooks
-
         result = hooks.emit("on_config_loaded", config=ctx.config_model)
         ctx.config_model = result.get("config", ctx.config_model)
 
         # 结构类别策略：YAML `structure` 段覆盖默认值（哪些类别格式化/隔离子树）
-        from wordformat.settings import resolve_structure_categories
-
         resolved = resolve_structure_categories(ctx.config_model)
         ctx.void_categories = resolved["void"]
         ctx.skip_children_categories = resolved["skip_children"]
         return ctx
 
+    @staticmethod
+    def _merge_preset_manifests(ctx: FormatContext) -> dict:
+        """预设 manifest 深合并：用户配置最优先，后加载预设覆盖先加载预设。"""
+        if not ctx.preset_manifests:
+            return ctx.config_model
+        merged = dict(ctx.config_model)
+        for manifest in ctx.preset_manifests:
+            merged = deep_merge(manifest, merged)
+        return NodeConfigRoot(**merged)
+
 
 class LoadDocxStage:
-    """加载docx的pipline"""
+    """加载 docx 段落对象"""
 
     def process(self, ctx: FormatContext) -> FormatContext:
-        """加载docx"""
         ctx.document = Document(ctx.docx_path)
         return ctx
 
 
 class TreeBuildingStage:
-    """构建tree pipline。
+    """构建文档结构树。
+
     优先使用 ctx.paragraphs（内存中的段落列表，如 MD 解析结果），
     否则从 ctx.json_path 加载 JSON 文件。
     """
@@ -112,8 +105,6 @@ class TreeBuildingStage:
             source, config=ctx.config_model, registry=self._registry
         )
         # 文档树构建完成 hook：预设可自定义节点分类
-        from wordformat.hooks import hooks
-
         result = hooks.emit(
             "on_tree_built", root_node=ctx.root_node, config=ctx.config_model
         )
@@ -122,17 +113,14 @@ class TreeBuildingStage:
 
 
 class ParagraphAlignmentStage:
-    """展平树并对齐段落 pipline"""
+    """展平树并把每个节点绑定到对应段落。"""
 
     @staticmethod
     def _is_detached_table(node) -> bool:
         """原文档已有表格（exists）或 sync 忽略的表格不占用段落槽位。"""
-        value = getattr(node, "value", None)
-        if (
-            not isinstance(value, dict)
-            or value.get("category") != Category.TABLE_OBJECT
-        ):
+        if node_category(node) != Category.TABLE_OBJECT:
             return False
+        value = node.value
         return bool(value.get("exists") or value.get("sync_skip"))
 
     def process(self, ctx: FormatContext) -> FormatContext:
@@ -157,25 +145,16 @@ class ParagraphAlignmentStage:
             node.paragraph = para
         return ctx
 
-    def _flatten_tree_nodes(self, root_node):
+    @staticmethod
+    def _flatten_tree_nodes(root_node):
         """DFS 前序遍历展平树中所有节点（排除虚拟根节点），顺序与文档段落一致。"""
-        result = []
-
-        def dfs(node):
-            for child in node.children:
-                result.append(child)
-                dfs(child)
-
-        dfs(root_node)
-        return result
+        return flatten_tree_nodes(root_node)
 
 
 class TreeNormalizationStage:
     """提升子树（摘要、参考文献）—— 机制由论文领域 handler 承担。"""
 
     def process(self, ctx: FormatContext) -> FormatContext:
-        from wordformat.hooks import hooks
-
         hooks.emit(
             "on_tree_normalize",
             root_node=ctx.root_node,
@@ -185,205 +164,22 @@ class TreeNormalizationStage:
         return ctx
 
 
-class StyleDefinitionFixStage:
-    """修正样式定义（仅 apply 模式）"""
+def mark_first_heading_level1(root_node, skip_children_categories=None) -> None:
+    """标记文档内第一个一级标题节点（供 page_break_skip_first 豁免使用）。
 
-    def _fix_style_run_properties(self, style, cfg, style_name: str):
-        """修正样式定义中的字符格式属性。
-
-        python-docx 的 Style.font API 覆盖 size/color/bold/italic/underline，
-        但 eastAsia 字体名需通过 XML 设置（Font 类不支持该属性）。
-        """
-        # 字体名：西文用 style.font.name，东亚用 XML（python-docx 不支持 eastAsia）
-        cn_name = getattr(cfg, "chinese_font_name", None)
-        en_name = getattr(cfg, "english_font_name", None)
-        if cn_name or en_name:
-            from wordformat.style.xml_ops import ensure_rPr, rPr_set_font
-
-            rPr = ensure_rPr(style.element)
-            rPr_set_font(rPr, cn_name=cn_name, en_name=en_name)
-
-        # 列表值表示“任一满足即可”，样式定义只能落一个值 → 取首项
-        font_size = first_option(getattr(cfg, "font_size", None))
-        if font_size is not None:
-            try:
-                style.font.size = Pt(FontSize(font_size).rel_value)
-            except Exception as e:
-                logger.warning(
-                    f"设置样式 '{style_name}' 字号失败: {e}（配置值: {font_size!r}）"
-                )
-
-        font_color = first_option(getattr(cfg, "font_color", None))
-        if font_color is not None:
-            try:
-                rgb = FontColor(font_color).rel_value
-                style.font.color.rgb = RGBColor(*rgb)
-            except Exception as e:
-                logger.warning(
-                    f"设置样式 '{style_name}' 颜色失败: {e}（配置值: {font_color!r}）"
-                )
-
-        bold = getattr(cfg, "bold", None)
-        if bold is not None:
-            style.font.bold = bold
-
-        italic = getattr(cfg, "italic", None)
-        if italic is not None:
-            style.font.italic = italic
-
-        underline = getattr(cfg, "underline", None)
-        if underline is not None:
-            style.font.underline = underline
-
-    def _fix_style_paragraph_properties(self, style, cfg, style_name: str):
-        """修正样式定义中的段落格式属性。
-
-        优先使用 python-docx 的 style.paragraph_format API（对齐、行距）。
-        行单位（段前/段后间距）和字符单位（缩进）因 python-docx 不支持，
-        回退到 XML 操作。
-        """
-        # --- 对齐方式（python-docx API） ---
-        alignment = first_option(getattr(cfg, "alignment", None))
-        if alignment is not None:
-            try:
-                style.paragraph_format.alignment = Alignment(alignment).rel_value
-            except Exception as e:
-                logger.warning(
-                    f"设置样式 '{style_name}' 对齐方式失败: {e}（配置值: {alignment!r}）"
-                )
-
-        # --- 行距（python-docx API） ---
-        line_spacingrule = first_option(getattr(cfg, "line_spacingrule", None))
-        if line_spacingrule is not None:
-            try:
-                lsr = LineSpacingRule(line_spacingrule)
-                style.paragraph_format.line_spacing_rule = lsr.rel_value
-                line_spacing = first_option(getattr(cfg, "line_spacing", None))
-                if line_spacing is not None:
-                    ls = LineSpacing(line_spacing)
-                    if ls.rel_unit == "pt":
-                        style.paragraph_format.line_spacing = Pt(ls.rel_value)
-                    else:
-                        style.paragraph_format.line_spacing = ls.rel_value
-                else:
-                    logger.warning(
-                        f"样式 '{style_name}' 设置了 line_spacingrule 但未设置 line_spacing，已跳过行距"
-                    )
-            except Exception as e:
-                logger.warning(f"设置样式 '{style_name}' 行距失败: {e}")
-
-        # --- 段前/段后间距（仅支持行单位，需 XML） ---
-        pPr = ensure_pPr(style.element)
-        for attr_name, cls, spacing_type in [
-            ("space_before", SpaceBefore, "before"),
-            ("space_after", SpaceAfter, "after"),
-        ]:
-            val = first_option(getattr(cfg, attr_name, None))
-            if val is None:
-                continue
-            try:
-                inst = cls(val)
-                if inst.rel_unit == "hang":
-                    SetSpacing._set_hang_on_pPr(pPr, spacing_type, inst.rel_value)
-                else:
-                    logger.warning(
-                        f"样式 '{style_name}' {attr_name} 使用了 '{inst.rel_unit}' 单位，"
-                        f"样式定义仅支持'行'单位，已跳过"
-                    )
-            except Exception as e:
-                logger.warning(
-                    f"设置样式 '{style_name}' {attr_name} 失败: {e}（配置值: {val!r}）"
-                )
-
-        # --- 缩进（仅支持字符单位，需 XML） ---
-        first_line_indent = first_option(getattr(cfg, "first_line_indent", None))
-        if first_line_indent is not None:
-            try:
-                inst = FirstLineIndent(first_line_indent)
-                if inst.rel_unit == "char":
-                    SetFirstLineIndent._clear_ind_on_pPr(pPr)
-                    SetFirstLineIndent._set_char_on_pPr(pPr, inst.rel_value)
-                else:
-                    logger.warning(
-                        f"样式 '{style_name}' first_line_indent 使用了 '{inst.rel_unit}' 单位，"
-                        f"样式定义仅支持'字符'单位，已跳过"
-                    )
-            except Exception as e:
-                logger.warning(
-                    f"设置样式 '{style_name}' first_line_indent 失败: {e}"
-                    f"（配置值: {first_line_indent!r}）"
-                )
-
-        for attr_name, cls, indent_type in [
-            ("left_indent", LeftIndent, IndentSide.LEFT),
-            ("right_indent", RightIndent, IndentSide.RIGHT),
-        ]:
-            val = first_option(getattr(cfg, attr_name, None))
-            if val is None:
-                continue
-            try:
-                inst = cls(val)
-                if inst.rel_unit == "char":
-                    SetIndent._set_char_on_pPr(pPr, indent_type, inst.rel_value)
-                else:
-                    logger.warning(
-                        f"样式 '{style_name}' {attr_name} 使用了 '{inst.rel_unit}' 单位，"
-                        f"样式定义仅支持'字符'单位，已跳过"
-                    )
-            except Exception as e:
-                logger.warning(
-                    f"设置样式 '{style_name}' {attr_name} 失败: {e}（配置值: {val!r}）"
-                )
-
-    def _fix_all_style_definitions(self, document: DocumentObject, config_model):
-        """在格式化开始前，统一修正文档中所有使用的样式定义。
-
-        遍历配置中所有段（body_text、headings、abstract、figures、tables、
-        references、acknowledgements 等），收集唯一的 builtin_style_name
-        及其在所有节点间一致的格式字段，然后修正样式定义。
-
-        修正内容：
-        1. 字符格式：中英文字体、字号、颜色（清除主题色）、加粗、斜体、下划线
-        2. 段落格式：对齐方式
-        3. 确保样式定义存在（不存在则创建）
-
-        注意：
-        - 同名样式被多个节点复用时，只应用取值一致的字段，冲突字段由
-          各节点的直接格式保证，避免把某一节点的缩进/字体泄漏给其他段落。
-        - Normal 是表格单元格、页眉页脚、题注等的公共基样式，正文/参考
-          文献/致谢对它的配置通常互相冲突；写入任一份都会污染这些未显式
-          覆盖的段落，因此不修改 Normal 定义本身。
-        """
-
-        style_configs = config_model.collect_style_configs()
-
-        for eng_style_name, cfg in style_configs.items():
-            if eng_style_name == "Normal":
-                logger.debug("跳过共享基样式定义修正: Normal")
-                continue
-
-            ensure_style_exists(document, eng_style_name)
-
-            try:
-                style = document.styles[eng_style_name]
-            except KeyError:
-                logger.warning(f"样式 '{eng_style_name}' 创建失败，跳过修正")
-                continue
-
-            # collect_style_configs 返回普通 dict；转成支持点号访问的容器，
-            # 否则 getattr(cfg, ...) 全部取到 None，修正会静默失效。
-            cfg_view = NodeConfigRoot()
-            cfg_view.update(cfg)
-            self._fix_style_run_properties(style, cfg_view, eng_style_name)
-            self._fix_style_paragraph_properties(style, cfg_view, eng_style_name)
-
-            logger.debug(f"已修正样式定义: {eng_style_name}")
-
-    def process(self, ctx: FormatContext) -> FormatContext:
-        assert ctx.document is not None, "文档尚未加载"
-        if not ctx.check:
-            self._fix_all_style_definitions(ctx.document, ctx.config_model)
-        return ctx
+    遍历口径与格式化遍历一致：skip_children 类别的子树不进入；每个一级标题
+    节点都会写入 ``is_first_heading_l1``（首个 True，其余 False），重复运行不会残留旧值。
+    """
+    skip_set = (
+        DEFAULT_SKIP_CHILDREN_CATEGORIES
+        if skip_children_categories is None
+        else skip_children_categories
+    )
+    found = False
+    for node, _parent_category in walk_tree(root_node, skip_set):
+        if getattr(node, "NODE_TYPE", "") == "headings.level_1":
+            node.is_first_heading_l1 = not found
+            found = True
 
 
 class FormattingExecutionStage:
@@ -402,8 +198,7 @@ class FormattingExecutionStage:
         skip_children_categories=None,
     ):
         """
-        递归遍历文档树中的所有节点，
-        对每个具有 check_format 方法的节点执行该方法。
+        遍历文档树中的所有节点，对每个具有 check_format 方法的节点执行检查或应用。
 
         :param root_node: 树的根节点（FormatNode 或其子类实例）
         :param document: docx文档的实例
@@ -412,75 +207,83 @@ class FormattingExecutionStage:
         :param void_categories: 不参与格式化的类别集合（None = 内置 VOIDNODELIST；[] = 不排除任何类别）
         :param skip_children_categories: 子树不遍历的类别集合（None = 内置默认；[] = 全部遍历）
         """
-        from wordformat.hooks import hooks
-        from wordformat.settings import DEFAULT_SKIP_CHILDREN_CATEGORIES
-
         void_set = set(VOIDNODELIST if void_categories is None else void_categories)
         skip_children_set = set(
             DEFAULT_SKIP_CHILDREN_CATEGORIES
             if skip_children_categories is None
             else skip_children_categories
         )
+        mark_first_heading_level1(root_node, skip_children_set)
 
-        def traverse(node, parent_category=""):
-            category = (
-                node.value.get("category", "") if isinstance(node.value, dict) else ""
+        for node, parent_category in walk_tree(root_node, skip_children_set):
+            if not hasattr(node, "check_format"):
+                continue
+            self._format_node(
+                node,
+                document=document,
+                config=config,
+                check=check,
+                parent_category=parent_category,
+                void_categories=void_set,
             )
 
-            if hasattr(node, "check_format"):
-                try:
-                    # top 节点直接关联的 body_text 不参与格式化（如封面页、原创性声明等）
-                    # 但间接关联的 body_text（作为 heading 子节点）正常格式化
-                    is_top_direct_body_text = (
-                        parent_category == Category.TOP
-                        and category == Category.BODY_TEXT
-                    )
-                    if category not in void_set and not is_top_direct_body_text:
-                        node.load_config(config)
+    def _format_node(
+        self,
+        node,
+        *,
+        document,
+        config,
+        check: bool,
+        parent_category: str,
+        void_categories: set,
+    ) -> None:
+        """对一个节点执行内容替换、before/after hook 与检查/应用。"""
+        category = node_category(node)
+        # top 节点直接关联的 body_text 不参与格式化（如封面页、原创性声明等）
+        # 但间接关联的 body_text（作为 heading 子节点）正常格式化
+        is_top_direct_body_text = (
+            parent_category == Category.TOP and category == Category.BODY_TEXT
+        )
+        if category in void_categories or is_top_direct_body_text:
+            return
 
-                        if node.paragraph:
-                            # 先执行内容替换（check/format 两种模式均执行）
-                            node.apply_replace(document)
-                            # 节点格式化 hook：领域（题注编号注入）与预设都在此处理
-                            hooks.emit(
-                                "before_node_format",
-                                node=node,
-                                paragraph=node.paragraph,
-                                config=config,
-                                check=check,
-                            )
-                            if check:
-                                node.check_format(document)
-                            elif self.skip_comments:
-                                node.apply_style(document)
-                            else:
-                                node.apply_format(document)
-                            hooks.emit(
-                                "after_node_format",
-                                node=node,
-                                paragraph=node.paragraph,
-                                config=config,
-                                check=check,
-                            )
-                except Exception:
-                    # 裸 raise 保留原始 traceback；opt(exception=True) 让日志带栈
-                    logger.opt(exception=True).warning(f"节点格式化失败: {node!r}")
-                    raise
-
-            # 目录、附录、封面/声明等 skip_children 类别的子节点跳过格式化
-            if category not in skip_children_set:
-                for child in node.children:
-                    traverse(child, parent_category=category)
-
-        traverse(root_node)
+        try:
+            node.load_config(config)
+            if not node.paragraph:
+                return
+            # 先执行内容替换（check/format 两种模式均执行）
+            node.apply_replace(document)
+            # 节点格式化 hook：领域（题注编号注入）与预设都在此处理
+            hooks.emit(
+                "before_node_format",
+                node=node,
+                paragraph=node.paragraph,
+                config=config,
+                check=check,
+            )
+            if check:
+                node.check_format(document)
+            elif self.skip_comments:
+                node.apply_style(document)
+            else:
+                node.apply_format(document)
+            hooks.emit(
+                "after_node_format",
+                node=node,
+                paragraph=node.paragraph,
+                config=config,
+                check=check,
+            )
+        except Exception:
+            # 裸 raise 保留原始 traceback；opt(exception=True) 让日志带栈
+            logger.opt(exception=True).warning(f"节点格式化失败: {node!r}")
+            raise
 
     def process(self, ctx: FormatContext) -> FormatContext:
         # 两种模式都重置：apply 路径的页眉页脚锚定批注也会累加全局统计，
         # 若仅 check 重置，长驻服务中计数会跨请求单调增长
         FormatNode.reset_stats()
         # 格式化开始 hook：领域 handler 在此重置自己的遍历状态（如论文题注编号）
-        from wordformat.hooks import hooks
-
         hooks.emit(
             "on_format_begin",
             root_node=ctx.root_node,
@@ -514,8 +317,6 @@ class SummaryGenerationStage:
 
     def process(self, ctx: FormatContext) -> FormatContext:
         if ctx.check:
-            from wordformat.hooks import hooks
-
             result = hooks.emit(
                 "on_summary_build",
                 root_node=ctx.root_node,
@@ -534,8 +335,6 @@ class DocumentSavingStage:
 
     def process(self, ctx: FormatContext) -> FormatContext:
         # 保存前 hook：机制（标题编号/超链接、页眉页脚修正等）及预设都在此触发
-        from wordformat.hooks import hooks
-
         hooks.emit(
             "before_document_save",
             document=ctx.document,

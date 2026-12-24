@@ -7,6 +7,7 @@ from typing import Any, Generic, Optional, TypeVar
 
 from rich.tree import Tree as RichTree
 
+from wordformat.categories import node_category
 from wordformat.rules.node import TreeNode
 
 
@@ -90,6 +91,34 @@ class Tree:
 
     def __repr__(self) -> str:
         return f"Tree(root={self.root.value})"
+
+
+def flatten_tree_nodes(root_node) -> list:
+    """按 DFS 前序展平树中所有节点（不含根节点），顺序与文档段落一致。"""
+    result = []
+    stack = list(reversed(root_node.children))
+    while stack:
+        node = stack.pop()
+        result.append(node)
+        stack.extend(reversed(node.children))
+    return result
+
+
+def walk_tree(root_node, skip_children_categories=()):
+    """按 DFS 前序逐个产出 ``(node, parent_category)``。
+
+    类别命中 ``skip_children_categories`` 的节点只访问自身，不进入其子树
+    （对应目录/附录等隔离区域）。根节点的 parent_category 为空串。
+    """
+    skip = set(skip_children_categories or ())
+    stack = [(root_node, "")]
+    while stack:
+        node, parent_category = stack.pop()
+        yield node, parent_category
+        category = node_category(node)
+        if category not in skip:
+            for child in reversed(node.children):
+                stack.append((child, category))
 
 
 T = TypeVar("T")
@@ -244,12 +273,7 @@ def _build_simple_tree(root: TreeNode, items: list[dict]) -> None:
             # 标题节点：维护栈层级
             while not stack.is_empty():
                 top = stack.peek()
-                top_level = LEVEL_MAP.get(
-                    top.value.get("category", "")
-                    if isinstance(top.value, dict)
-                    else "",
-                    NO_LEVEL,
-                )
+                top_level = LEVEL_MAP.get(node_category(top), NO_LEVEL)
                 if top_level >= level:
                     stack.pop()
                 else:

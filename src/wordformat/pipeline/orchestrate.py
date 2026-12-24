@@ -1,16 +1,15 @@
-#! /usr/bin/env python
-# @Time    : 2026/1/11 19:51
-# @Author  : afish
-# @File    : set_style.py
+"""流水线编排入口：论文格式化、Markdown 转 docx、JSON 重建 docx。"""
+
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from pathlib import Path
+from typing import Optional
 
-if TYPE_CHECKING:
-    from wordformat.pipeline import PipelineStage
-
+from wordformat.domains import load_domain, reset_domains
+from wordformat.handlers import register_builtin_handlers
+from wordformat.hooks import hooks
 from wordformat.log_config import logger
-from wordformat.pipeline.context import FormatContext
+from wordformat.pipeline.context import FormatContext, PipelineStage
 from wordformat.pipeline.stages import (
     DocumentSavingStage,
     FormattingExecutionStage,
@@ -27,6 +26,19 @@ from wordformat.pipeline.stages_md import (
     LoadMarkdownStage,
     MarkdownParseStage,
 )
+from wordformat.pipeline.sync_apply import StructureSyncStage
+from wordformat.preset_loader import load_presets
+from wordformat.structure.document_builder import DocumentBuilder
+from wordformat.structure.settings import CATEGORY_TO_CLASS
+from wordformat.style.diff import reset_warnings_cache
+from wordformat.utils import ensure_directory_exists, get_file_name
+
+
+def _run_stages(ctx: FormatContext, stages: list[PipelineStage]) -> FormatContext:
+    """顺序执行流水线阶段并返回最终上下文。"""
+    for stage in stages:
+        ctx = stage.process(ctx)
+    return ctx
 
 
 def auto_format_thesis_document(
@@ -45,11 +57,12 @@ def auto_format_thesis_document(
     的自动化格式审查。
 
     流程说明：
-        1. 从 JSON 文件加载文档逻辑结构树；
-        2. 加载 Word 文档，并将每个非空段落匹配到对应的结构节点；
-        4. 对特定子树（如中英文摘要、参考文献）执行节点提升操作，确保内容节点正确挂载；
-        5. 遍历所有结构节点，依据配置文件中的格式规则进行校验，并在文档中添加批注；
-        6. 保存带批注的文档到指定路径。
+        1. 加载格式配置与 Word 文档；
+        2. 从 JSON 文件加载文档逻辑结构树，并与段落 1:1 绑定；
+        3. 对特定子树（如中英文摘要、参考文献）执行节点提升操作；
+        4. 修正样式定义；
+        5. 遍历所有结构节点，依据配置规则校验并添加批注（或应用格式）；
+        6. 追加检测摘要并保存结果文档。
 
     Args:
         check (bool): 用来控制是仅检查还是仅修改
@@ -78,7 +91,6 @@ def auto_format_thesis_document(
         ...     presets=["tsinghua"]
         ... )
     """
-
     ctx = FormatContext(
         docx_path=docxpath,
         json_path=jsonpath,
@@ -88,7 +100,7 @@ def auto_format_thesis_document(
         sync=sync and not check,
     )
     _prepare_hooks(ctx, presets)
-    # 2. 组装流水线
+
     pipeline: list[PipelineStage] = [
         LoadConfigStage(),
         LoadDocxStage(),
@@ -103,11 +115,9 @@ def auto_format_thesis_document(
     if ctx.sync:
         # af --sync：建树前先把编辑后 JSON 的增删改同步进原 docx 结构，
         # 使段落数与节点数恢复 1:1，后续 zip/对齐检查不变。
-        from wordformat.pipeline.sync_apply import StructureSyncStage
-
         pipeline.insert(2, StructureSyncStage())
-    for stage in pipeline:
-        ctx = stage.process(ctx)
+
+    ctx = _run_stages(ctx, pipeline)
     return ctx.output_path
 
 
@@ -121,11 +131,6 @@ def _prepare_hooks(ctx, presets) -> None:
     回调会泄漏到后续不带该预设的请求。因此每次运行先清空注册表与
     告警缓存，再按本请求参数重新装配（注册均幂等）。
     """
-    from wordformat.domains import load_domain, reset_domains
-    from wordformat.handlers import register_builtin_handlers
-    from wordformat.hooks import hooks
-    from wordformat.style.diff import reset_warnings_cache
-
     hooks.clear()
     reset_domains()
     reset_warnings_cache()
@@ -139,8 +144,6 @@ def _load_presets_into_context(ctx, presets) -> None:
     """加载预设列表：注册 hook 回调，manifest 存入 ctx 供配置合并。"""
     if not presets:
         return
-    from wordformat.preset_loader import load_presets
-
     ctx.preset_manifests = load_presets(list(presets))
     logger.info(f"已加载预设: {', '.join(presets)}")
 
@@ -150,11 +153,6 @@ def _finalize_and_save(ctx: FormatContext, source_path: str, save_dir: str) -> s
 
     md_to_docx / json_to_docx 共用，保证对外文件命名约定只有一处定义。
     """
-    from pathlib import Path
-
-    from wordformat.hooks import hooks
-    from wordformat.utils import ensure_directory_exists, get_file_name
-
     # 保存前 hook：编号/超链接/页眉页脚/页边距与预设统一在此执行
     hooks.emit(
         "before_document_save",
@@ -189,8 +187,7 @@ def md_to_docx(
         4. 创建新的 Word 文档，逐节点生成段落并填入文本；
         5. 修正样式定义；
         6. 应用格式规则；
-        7. 后处理（标题编号、引用超链接）；
-        8. 保存输出 .docx 文件。
+        7. 后处理（标题编号、引用超链接）并保存。
 
     Args:
         md_path: Markdown 源文件路径。
@@ -208,20 +205,18 @@ def md_to_docx(
         check=False,
     )
     _prepare_hooks(ctx, presets)
-
-    pipeline: list[PipelineStage] = [
-        LoadConfigStage(),
-        LoadMarkdownStage(),
-        MarkdownParseStage(),
-        TreeBuildingStage(),
-        DocumentCreationStage(),
-        StyleDefinitionFixStage(),
-        FormattingExecutionStage(),
-    ]
-
-    for stage in pipeline:
-        ctx = stage.process(ctx)
-
+    ctx = _run_stages(
+        ctx,
+        [
+            LoadConfigStage(),
+            LoadMarkdownStage(),
+            MarkdownParseStage(),
+            TreeBuildingStage(),
+            DocumentCreationStage(),
+            StyleDefinitionFixStage(),
+            FormattingExecutionStage(),
+        ],
+    )
     return _finalize_and_save(ctx, md_path, save_dir)
 
 
@@ -231,22 +226,11 @@ def _validate_jd_categories(json_path) -> None:
     TreeBuilding/create_node 对未知类别只记 warning 并返回 None，jd 是从 JSON
     重建文档，静默丢条会造成内容缺失且难以发现。
     """
-    from wordformat.structure.document_builder import DocumentBuilder
-    from wordformat.structure.settings import CATEGORY_TO_CLASS
-
     items = DocumentBuilder.load_paragraphs(json_path)
     if not isinstance(items, list):
         raise ValueError("jd JSON 顶层必须是条目列表")
-    invalid: list[tuple[int, str]] = []
-    for idx, item in enumerate(items, start=1):
-        if not isinstance(item, dict):
-            invalid.append((idx, "<非对象条目>"))
-            continue
-        category = item.get("category")
-        if not category:
-            invalid.append((idx, "<缺少 category>"))
-        elif category not in CATEGORY_TO_CLASS:
-            invalid.append((idx, str(category)))
+
+    invalid = _find_invalid_jd_items(items)
     if invalid:
         detail = "，".join(f"第 {i} 条 {c!r}" for i, c in invalid[:10])
         suffix = " 等" if len(invalid) > 10 else ""
@@ -254,6 +238,7 @@ def _validate_jd_categories(json_path) -> None:
             f"jd JSON 含未知 category：{detail}{suffix}。"
             f"可用类别：{', '.join(sorted(CATEGORY_TO_CLASS))}"
         )
+
     multi = [
         idx
         for idx, item in enumerate(items, start=1)
@@ -264,6 +249,21 @@ def _validate_jd_categories(json_path) -> None:
             f"jd 不支持 paragraphs 多段落条目（第 {', '.join(map(str, multi[:5]))} 条），"
             "一个节点只建一段会静默丢段；请拆成多条条目，或改用 af --sync"
         )
+
+
+def _find_invalid_jd_items(items: list) -> list[tuple[int, str]]:
+    """返回 (序号, category) 列表：缺失或未注册 category 的条目。"""
+    invalid: list[tuple[int, str]] = []
+    for idx, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            invalid.append((idx, "<非对象条目>"))
+            continue
+        category = item.get("category")
+        if not category:
+            invalid.append((idx, "<缺少 category>"))
+        elif category not in CATEGORY_TO_CLASS:
+            invalid.append((idx, str(category)))
+    return invalid
 
 
 def json_to_docx(
@@ -300,17 +300,15 @@ def json_to_docx(
     # 先加载领域/预设：它们可能注册自定义 category，再据此做 jd 类别预检
     _prepare_hooks(ctx, presets)
     _validate_jd_categories(json_path)
-
-    pipeline: list[PipelineStage] = [
-        LoadConfigStage(),
-        TreeBuildingStage(),
-        TreeNormalizationStage(),
-        DocumentCreationStage(),
-        StyleDefinitionFixStage(),
-        FormattingExecutionStage(),
-    ]
-
-    for stage in pipeline:
-        ctx = stage.process(ctx)
-
+    ctx = _run_stages(
+        ctx,
+        [
+            LoadConfigStage(),
+            TreeBuildingStage(),
+            TreeNormalizationStage(),
+            DocumentCreationStage(),
+            StyleDefinitionFixStage(),
+            FormattingExecutionStage(),
+        ],
+    )
     return _finalize_and_save(ctx, json_path, save_dir)
