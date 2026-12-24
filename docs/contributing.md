@@ -122,7 +122,7 @@
   1. 在 GitHub PR 页面右上角点击 **Edit**，把目标分支 `base` 从 `master` 改为 **`dev`**，GitHub 会自动重新计算改动范围。
   2. 若改完 base 后提示存在冲突，在本地按「情况二」执行 `git rebase --onto origin/dev origin/master` 或 `git merge origin/dev`，推送后 PR 即可正常合并。
   3. 如果 PR 里已经混入 `master` 独有的合并/发布提交（页面显示的 commits 比预期多），务必在本地用 `rebase --onto` 清理后再 push，不要把 `master` 再倒灌进 `dev`（除非这是发布后的正常 `master → dev` 同步）。
-- **协作者/外部 fork 从 `master` 切的分支**：GitHub `Branch policy` 检查会对所有目标为 `master` 且来源分支名不是 `dev` 或 `hotfix/*` 的 PR **直接报错拦截**（包括外部 fork PR），作者需要把 PR 的 base 改为 `dev` 并按上面的步骤调整分支。
+- **协作者/外部 fork 从 `master` 切的分支**：请在 Review 时提醒作者把 PR 目标分支改为 `dev` 并按上面的步骤调整分支，或评估后手动处理。
 
 ### 2. Commit Message 规范（本地钩子强制检查）
 
@@ -135,7 +135,7 @@
 ```
 
 - **`<type>` 必填**，仅限：`feat`（新功能）、`fix`（缺陷修复）、`refactor`（重构）、`docs`（文档）、`style`（不影响逻辑的格式调整）、`test`（测试）、`chore`（构建/工具/杂项）、`perf`（性能）、`build`（打包）、`ci`（CI 配置）、`revert`（回滚）。
-- **`<scope>` 可选**，写模块或领域名（如 `caption`、`pipeline`、`domains`），冒号后**必须有一个英文空格**，简述中英文均可。
+- **`<scope>` 可选**，写模块或领域名（如 `caption`、`pipeline`、`domains`），冒号后英文空格可选（建议加空格保持美观），简述中英文均可。
 - **破坏性变更**在括号后加 `!`（如 `refactor(core)!: 移除旧版配置结构`），并在正文说明迁移方式。
 - **首行长度不超过 100 字符**，一句话说清“做了什么”；`git log` 风格保持统一，方便生成 Changelog。
 - **严禁添加 `Co-Authored-By` 署名行**（包括大小写变体，如 `Co-authored-by:`），也不要添加 AI 工具自动附加的署名尾注。
@@ -150,8 +150,7 @@ refactor(pipeline): 拆分样式定义与文本操作模块
 Closes #107
 ```
 
-错误示例（都会被钩子拦截）：
-- `feat:没有空格`（冒号后缺空格）
+错误示例（会被钩子拦截）：
 - `修改标题 bug`（缺少 type 前缀）
 - 末尾带 `Co-Authored-By: xxx <xxx@qq.com>`
 
@@ -167,7 +166,7 @@ Closes #107
 1. **合入 `master` 或 `dev` 的 PR 一律使用 `Create a merge commit`（创建合并提交）**，不要使用 Squash merge 或 Rebase merge。
    - 原因：Squash / Rebase 会把分支上的原始 commit 改写成全新哈希，导致 `dev` 与 `master` 内容相同但提交历史不同源，后续反复产生冲突和“幽灵领先提交”。
    - GitHub 仓库 Ruleset 已把 `master` 和 `dev` 的 `allowed_merge_methods` 限制为 **`merge`**，界面上不会提供 squash/rebase 选项。
-2. **`dev` → `master` 发布 PR 必须走 GitHub PR 页面合并**，目标分支为 `master` 的 PR 来源分支只允许 `dev` 或 `hotfix/*`（CI `Branch policy` 检查）。
+2. **`dev` → `master` 发布 PR 必须走 GitHub PR 页面合并**，目标分支为 `master` 的 PR 来源分支只接受 `dev` 或 `hotfix/*`（人工 Review 把关）。
 3. **严禁使用 `git merge -s ours` 同步分支**：`-s ours` 只记录父节点而丢弃对方文件内容，属于掩盖分叉的假同步。正确的同步方式是把 `master` 普通合并回 `dev`：
    ```bash
    git checkout dev
@@ -183,9 +182,10 @@ Closes #107
 
 | 层级 | 机制 | 拦截内容 | 何时生效 |
 |---|---|---|---|
-| 本地提交时 | pre-commit `commit-msg` 钩子（`scripts/check_git_commit_rules.py`） | ① 直接在 `master`/`dev` 上做非合并 commit；② 首行不符合 `<type>(<scope>): <简述>` 或超过 100 字符；③ 含 `Co-Authored-By` | 执行 `git commit` 时立即拦截 |
-| GitHub PR 检查时 | CI 工作流 `.github/workflows/branch-policy.yml`（`Branch policy`） | 所有 PR（含外部 fork）合入 `master` 的来源不是 `dev`/`hotfix/*`、向 `dev` 提 `master` PR、同源 PR 标题不符合格式 | 开 PR / 更新 PR 时标记红叉（合并进 `dev` 后可加入 Ruleset 必需检查） |
+| 本地提交时 | pre-commit `commit-msg` 钩子（`scripts/check_git_commit_rules.py`） | ① 直接在 `master`/`dev` 上做非合并 commit；② 首行缺少类型前缀或超过 100 字符（冒号后空格可选）；③ 含 `Co-Authored-By` | 执行 `git commit` 时立即拦截 |
 | GitHub 服务端合并时 | Repository Ruleset `save_branches`（作用于 `master` 和 `dev`） | 删除分支、非快进强推、Squash/Rebase 合并、绕过必需状态检查（三平台 Test）直接合并 | 在 GitHub 上合并或推送时拦截 |
+
+> 说明：为减少误报和 GitHub Actions 消耗，项目不设置单独的 PR 分支来源/标题检查工作流，分支目标约定通过 Review 人工把关；CI 仅在推送到 `master`/`dev`、打 `v*` 标签或提交 PR 时运行，避免 `push` 与 `pull_request` 重复触发同一分支测试。
 
 **本地钩子启用（只需一次）：**
 
@@ -276,7 +276,7 @@ Closes #107
 6. **创建 Pull Request**
    - 访问 GitHub 仓库，点击 "Pull requests" → "New pull request"
    - **日常变更目标分支（base）选择 `dev`**（只有 `hotfix/*` 或 `dev` 发布 PR 才选 `master`），来源分支（compare）选择您的功能分支
-   - PR 标题遵循 `<type>: <简述>` 格式（如 `feat: 支持标题段前分页`），否则 `Branch policy` 检查会失败
+   - 建议 PR 标题遵循 `<type>: <简述>` 格式（如 `feat: 支持标题段前分页`），便于生成清晰的合并记录
    - 填写 Pull Request 描述，勾选自查清单
    - 点击 "Create pull request"
 
@@ -284,7 +284,7 @@ Closes #107
 
 1. **维护者审查**：项目维护者会审查您的代码变更（当前仓库 Ruleset 要求至少 1 个 approving review、解决所有 review 对话并通过三平台 CI）
 2. **反馈修改**：根据审查意见修改代码，推送到同一功能分支
-3. **测试验证**：确保 `Test (macos-latest)`、`Test (ubuntu-latest)`、`Test (windows-latest)` 与 `Branch policy` 检查全部通过
+3. **测试验证**：确保 `Test (macos-latest)`、`Test (ubuntu-latest)`、`Test (windows-latest)` 检查全部通过
 4. **合并代码**：使用 **Create a merge commit** 合并到目标分支，并在 GitHub 上点击 **Delete branch** 删除源分支
 
 ## 文档贡献

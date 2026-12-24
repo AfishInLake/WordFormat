@@ -20,7 +20,7 @@ PROTECTED_BRANCHES = frozenset({"master", "dev"})
 
 ALLOWED_TYPES = ("feat", "fix", "refactor", "docs", "style", "test", "chore", "perf", "build", "ci", "revert")
 HEADER_RE = re.compile(
-    r"^(?P<type>" + "|".join(ALLOWED_TYPES) + r")(\((?P<scope>[^()\s]+)\))?(?P<bang>!)?: (?P<subject>.+)$"
+    r"^(?P<type>" + "|".join(ALLOWED_TYPES) + r")(\((?P<scope>[^()\s]+)\))?(?P<bang>!)?:\s*(?P<subject>\S.*)$"
 )
 CO_AUTHOR_RE = re.compile(r"^\s*co-authored-by\s*:", re.IGNORECASE | re.MULTILINE)
 MAX_HEADER_LENGTH = 100
@@ -63,8 +63,8 @@ def validate_message(message: str, *, in_merge: bool = False) -> list[str]:
         errors.append(
             f"Commit message 首行不符合 Conventional Commits 格式：\n"
             f"  当前首行：{first_line or '(空)'}\n"
-            f"  正确格式：<type>(<scope>): <简述>，scope 可省略，例如 `fix(caption): 修正题注编号`\n"
-            f"  允许的 type：{allowed}（注意冒号后必须有一个空格）"
+            f"  正确格式：<type>(<scope>): <简述>，scope 可省略（冒号后空格可选），例如 `fix(caption): 修正题注编号`\n"
+            f"  允许的 type：{allowed}"
         )
     else:
         if len(first_line) > MAX_HEADER_LENGTH:

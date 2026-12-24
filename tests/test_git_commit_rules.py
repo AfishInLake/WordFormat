@@ -30,8 +30,11 @@ class TestValidateMessage:
         assert rules.validate_message("refactor(core)!: 重构样式写入接口") == []
         assert rules.validate_message("refactor!: 重构样式写入接口") == []
 
-    def test_rejects_missing_space_or_unknown_type_or_long_header(self):
-        assert rules.validate_message("feat:缺少冒号后空格")
+    def test_accepts_optional_space_after_colon(self):
+        assert rules.validate_message("feat:缺少空格也允许") == []
+
+    def test_rejects_missing_subject_or_unknown_type_or_long_header(self):
+        assert rules.validate_message("feat:   ")
         assert rules.validate_message("unknown: 不支持的类型")
         assert rules.validate_message("feat: " + "x" * 101)
 

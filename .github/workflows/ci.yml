@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ "**" ]
+    branches: [ "master", "dev" ]
     tags: [ "v*" ]
     paths-ignore:
       - '**.md'
@@ -22,6 +22,11 @@ on:
       - 'CHANGELOG.md'
       - '.gitignore'
       - '.github/**/*.md'
+
+# 同一分支/PR 有新提交推送时自动取消旧运行，避免重复占用 runner
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 
 jobs:
