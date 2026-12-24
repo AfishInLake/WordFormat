@@ -1,7 +1,5 @@
-#! /usr/bin/env python
-# @Time    : 2026/7/7 12:24
-# @Author  : afish
-# @File    : __init__.py.py
+"""格式化流水线包。"""
+
 from .context import FormatContext, PipelineStage
 
 __all__ = [

@@ -1,59 +1,45 @@
-#! /usr/bin/env python
-# @Time    : 2026/1/11 19:39
-# @Author  : afish
-# @File    : tree_builder.py
-# wordformat/tree_builder.py
+"""将扁平段落列表构建为具有层级关系的 FormatNode 树。"""
 
-from typing import Optional
+from __future__ import annotations
 
 from wordformat.categories import NON_HEADING_CATEGORIES
 from wordformat.rules.node import FormatNode
+from wordformat.structure import node_factory
 from wordformat.structure.registry import NO_LEVEL, Registry
 from wordformat.structure.settings import CATEGORY_TO_CLASS, LEVEL_MAP
 from wordformat.tree import Stack
-
-_HEADING_CATEGORIES = {
-    k: v for k, v in CATEGORY_TO_CLASS.items() if k not in NON_HEADING_CATEGORIES
-}
 
 
 class DocumentTreeBuilder:
     """负责将扁平列表构建成层级树结构"""
 
-    HEADING_CATEGORIES = _HEADING_CATEGORIES
-    CONFIG = {}
-
-    def __init__(self, registry: Optional[Registry] = None):
+    def __init__(self, registry: Registry | None = None, config: dict | None = None):
         self.stack = Stack()
-        self._config = {}
+        self._config = config or {}
         # 领域注册表实例；None = 默认领域（论文），与历史行为一致
         self._registry = registry
 
     def _heading_categories(self) -> dict:
-        """标题类别表：领域注册表优先（多领域标签集不同时树构建仍正确），
-        默认实例回退类级静态表（导入时快照，兼容既有引用）。"""
-        if self._registry is not None:
-            return {
-                k: v
-                for k, v in self._registry.items()
-                if k not in NON_HEADING_CATEGORIES
-            }
-        return self.HEADING_CATEGORIES
+        """标题类别表：领域注册表优先（多领域标签集不同时树构建仍正确）。"""
+        items = (
+            self._registry.items()
+            if self._registry is not None
+            else CATEGORY_TO_CLASS.items()
+        )
+        return {k: v for k, v in items if k not in NON_HEADING_CATEGORIES}
 
     def build_tree(self, items: list[dict]) -> FormatNode:
-        """
-        从扁平段落列表构建文档语义树。
-        返回根节点。
-        """
+        """从扁平段落列表构建文档语义树，返回根节点。"""
         root = self._create_root_node()
         self.stack.push(root)
+        heading_categories = self._heading_categories()
 
         for item in items:
             node = self._create_node_from_item(item)
             if node is None:
                 continue
 
-            if self._is_heading_category(item["category"]):
+            if item["category"] in heading_categories:
                 self._attach_heading_node(node)
             else:
                 self._attach_body_node(node)
@@ -66,10 +52,8 @@ class DocumentTreeBuilder:
         )
 
     def _create_node_from_item(self, item: dict) -> FormatNode | None:
-        from wordformat.structure.node_factory import create_node
-
         level = self._determine_level(item["category"])
-        return create_node(
+        return node_factory.create_node(
             item=item, level=level, config=self._config, registry=self._registry
         )
 
@@ -79,9 +63,8 @@ class DocumentTreeBuilder:
             return self._registry.level_of(category)
         return LEVEL_MAP.get(category, NO_LEVEL)
 
-    # 标题类类别：目录/附录已注册进 CATEGORY_TO_CLASS，自动落在 HEADING_CATEGORIES 中，
-    # 其子树隔离依赖 LEVEL_MAP 给定的层级（heading_mulu/heading_fulu = 1）
     def _is_heading_category(self, category: str) -> bool:
+        """目录/附录等已注册类别由注册表层级决定子树隔离。"""
         return category in self._heading_categories()
 
     def _attach_heading_node(self, node: FormatNode):
