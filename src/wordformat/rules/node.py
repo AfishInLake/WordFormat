@@ -131,58 +131,13 @@ class FormatNode(TreeNode):
         """子类可覆写以添加自定义逻辑（如拆分混合 run）。标准节点无需覆写。"""
 
     def _run_rules(self, doc: Document, p: bool) -> None:
-        """自动调度所有规则：DEFAULT_RULES（无需配置）+ RULES（需 YAML 配置）。
+        """自动调度规则：委托骨架的 ``run_rules``（见 skeleton/rule.py）。
 
-        p=True 表示检查模式，p=False 表示应用模式。handler 签名为
-        (doc, rule_cfg, p)，p 默认 False 以兼容不需要区分模式的 handler。
-
-        DEFAULT_RULES 总是执行，RULES 仅当配置 enabled=true 时执行。提供双向验证：
-        - 配置有规则但无 handler → warning
-        - RULES 声明了但配置无对应项 → warning
+        p=True 表示检查模式，p=False 表示应用模式。
         """
-        all_rules = {**self.DEFAULT_RULES, **self.RULES}
-        if not all_rules:
-            return
+        from wordformat.skeleton.rule import run_rules
 
-        rules_config = getattr(self.pydantic_config, "rules", None)
-
-        # 双向验证（仅检查自定义 RULES）
-        if self.RULES:
-            if rules_config is None:
-                logger.debug(f"[{self.NODE_TYPE}] RULES 已声明但配置无 rules 节点")
-            else:
-                declared_rules = set(self.RULES.keys())
-                config_rules = (
-                    set(rules_config.keys())
-                    if isinstance(rules_config, dict)
-                    else set()
-                )
-                orphan_handlers = declared_rules - config_rules
-                orphan_configs = config_rules - declared_rules
-                if orphan_handlers:
-                    logger.debug(
-                        f"[{self.NODE_TYPE}] RULES 声明了 {orphan_handlers} 但配置无对应项"
-                    )
-                if orphan_configs:
-                    logger.debug(
-                        f"[{self.NODE_TYPE}] 配置有 {orphan_configs} 但无对应 handler"
-                    )
-
-        for rule_name, handler_name in all_rules.items():
-            # 默认规则无配置，总是执行
-            if rule_name in self.DEFAULT_RULES:
-                handler = getattr(self, handler_name)
-                handler(doc, None, p)
-                continue
-
-            # 自定义规则：读配置，检查 enabled
-            if rules_config is None:
-                continue
-            rule_cfg = getattr(rules_config, rule_name, None)
-            if rule_cfg is None or not rule_cfg.enabled:
-                continue
-            handler = getattr(self, handler_name)
-            handler(doc, rule_cfg, p)
+        run_rules(self, doc, p)
 
     # ------------------------------------------------------------------
     # 默认规则 handler：段落样式 + 字符样式

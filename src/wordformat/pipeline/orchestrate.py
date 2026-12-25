@@ -2,31 +2,46 @@
 # @Time    : 2026/1/11 19:51
 # @Author  : afish
 # @File    : set_style.py
+"""编排入口 —— 连接骨架与业务。
+
+本模块只做三件事：
+1. 把入口参数包装成骨架的 ``Source``；
+2. 用骨架的 ``Adapter`` 装配扩展（内置机制 → 领域 → 预设）；
+3. 取对应 ``Flow`` 交给骨架唯一的执行入口 ``run(flow, ctx)``。
+
+流程本身在 ``pipeline/flows.py`` 声明，这里不再手写 stage 列表。
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
-if TYPE_CHECKING:
-    from wordformat.pipeline import PipelineStage
-
 from wordformat.log_config import logger
-from wordformat.pipeline.context import FormatContext
-from wordformat.pipeline.stages import (
-    DocumentSavingStage,
-    FormattingExecutionStage,
-    LoadConfigStage,
-    LoadDocxStage,
-    ParagraphAlignmentStage,
-    StyleDefinitionFixStage,
-    SummaryGenerationStage,
-    TreeBuildingStage,
-    TreeNormalizationStage,
-)
-from wordformat.pipeline.stages_md import (
-    DocumentCreationStage,
-    LoadMarkdownStage,
-    MarkdownParseStage,
-)
+from wordformat.pipeline.flows import flow_for
+from wordformat.skeleton.flow import run
+from wordformat.skeleton.source import Source, SourceKind
+
+if TYPE_CHECKING:
+    from wordformat.pipeline.context import FormatContext
+
+
+def _prepare_hooks(ctx: FormatContext, presets=None) -> None:
+    """通过骨架 Adapter 装配扩展，并把预设 manifest 记入 ctx。
+
+    顺序：内置机制 → 文档领域（可覆盖/补充内置逻辑） → 预设（最后注册，
+    可 unregister 禁用前述任何回调）。每次运行先复位全局状态，避免长驻
+    服务中预设回调泄漏到后续请求。
+    """
+    from wordformat.skeleton.adapter import assemble, default_adapters
+
+    preset_list = tuple(presets or ())
+    ctx.preset_manifests = assemble(default_adapters(preset_list))
+    if preset_list:
+        logger.info(f"已加载预设: {', '.join(preset_list)}")
+
+
+def _presets_tuple(presets: Optional[list]) -> tuple[str, ...]:
+    return tuple(presets) if presets else ()
 
 
 def auto_format_thesis_document(
@@ -43,13 +58,6 @@ def auto_format_thesis_document(
     该函数根据结构化 JSON 描述和 YAML 格式配置，对指定的 Word 文档进行格式合规性检查，
     并在不符合规范的位置插入批注（comments）。主要用于学术论文（如本科/硕士/博士论文）
     的自动化格式审查。
-
-    流程说明：
-        1. 从 JSON 文件加载文档逻辑结构树；
-        2. 加载 Word 文档，并将每个非空段落匹配到对应的结构节点；
-        4. 对特定子树（如中英文摘要、参考文献）执行节点提升操作，确保内容节点正确挂载；
-        5. 遍历所有结构节点，依据配置文件中的格式规则进行校验，并在文档中添加批注；
-        6. 保存带批注的文档到指定路径。
 
     Args:
         check (bool): 用来控制是仅检查还是仅修改
@@ -78,100 +86,19 @@ def auto_format_thesis_document(
         ...     presets=["tsinghua"]
         ... )
     """
-
-    ctx = FormatContext(
+    source = Source(
+        kind=SourceKind.DOCX_JSON,
         docx_path=docxpath,
         json_path=jsonpath,
         config_path=configpath,
         save_dir=savepath,
         check=check,
-        sync=sync and not check,
+        sync=sync,
+        presets=_presets_tuple(presets),
     )
-    _prepare_hooks(ctx, presets)
-    # 2. 组装流水线
-    pipeline: list[PipelineStage] = [
-        LoadConfigStage(),
-        LoadDocxStage(),
-        TreeBuildingStage(),
-        ParagraphAlignmentStage(),
-        TreeNormalizationStage(),
-        StyleDefinitionFixStage(),
-        FormattingExecutionStage(),
-        SummaryGenerationStage(),
-        DocumentSavingStage(),
-    ]
-    if ctx.sync:
-        # af --sync：建树前先把编辑后 JSON 的增删改同步进原 docx 结构，
-        # 使段落数与节点数恢复 1:1，后续 zip/对齐检查不变。
-        from wordformat.pipeline.sync_apply import StructureSyncStage
-
-        pipeline.insert(2, StructureSyncStage())
-    for stage in pipeline:
-        ctx = stage.process(ctx)
-    return ctx.output_path
-
-
-def _prepare_hooks(ctx, presets) -> None:
-    """注册内置机制 handlers，并装配默认文档领域（thesis），再加载预设。
-
-    顺序：内置机制 → 文档领域（可覆盖/补充内置逻辑） → 预设（最后注册，
-    可 unregister 禁用前述任何回调）。
-
-    长驻服务中全局 hooks 单例跨请求共享：若不复位，上一请求带过的预设
-    回调会泄漏到后续不带该预设的请求。因此每次运行先清空注册表与
-    告警缓存，再按本请求参数重新装配（注册均幂等）。
-    """
-    from wordformat.domains import load_domain, reset_domains
-    from wordformat.handlers import register_builtin_handlers
-    from wordformat.hooks import hooks
-    from wordformat.style.diff import reset_warnings_cache
-
-    hooks.clear()
-    reset_domains()
-    reset_warnings_cache()
-
-    register_builtin_handlers()
-    load_domain("thesis")
-    _load_presets_into_context(ctx, presets)
-
-
-def _load_presets_into_context(ctx, presets) -> None:
-    """加载预设列表：注册 hook 回调，manifest 存入 ctx 供配置合并。"""
-    if not presets:
-        return
-    from wordformat.preset_loader import load_presets
-
-    ctx.preset_manifests = load_presets(list(presets))
-    logger.info(f"已加载预设: {', '.join(presets)}")
-
-
-def _finalize_and_save(ctx: FormatContext, source_path: str, save_dir: str) -> str:
-    """保存前 hook + 兜底输出到「<源文件名>--生成版.docx」，返回输出路径。
-
-    md_to_docx / json_to_docx 共用，保证对外文件命名约定只有一处定义。
-    """
-    from pathlib import Path
-
-    from wordformat.hooks import hooks
-    from wordformat.utils import ensure_directory_exists, get_file_name
-
-    # 保存前 hook：编号/超链接/页眉页脚/页边距与预设统一在此执行
-    hooks.emit(
-        "before_document_save",
-        document=ctx.document,
-        config=ctx.config_model,
-        ctx=ctx,
-        check=False,
-    )
-
-    ensure_directory_exists(save_dir)
-    filename = get_file_name(source_path)
-    out_path = Path(save_dir) / f"{filename}--生成版.docx"
-    if ctx.document is None:
-        raise RuntimeError("文档尚未加载，无法保存")
-    ctx.document.save(str(out_path))
-    logger.info(f"保存文件到 {out_path}")
-    return str(out_path)
+    ctx = source.to_context()
+    _prepare_hooks(ctx, source.presets)
+    return run(flow_for(source.kind), ctx).output_path
 
 
 def md_to_docx(
@@ -182,16 +109,6 @@ def md_to_docx(
 ):
     """将 Markdown 文件转换为格式化后的 .docx 文档。
 
-    流程：
-        1. 加载 YAML 格式配置（可选）；
-        2. 读取并解析 Markdown 文件为扁平段落列表；
-        3. 构建 FormatNode 文档树；
-        4. 创建新的 Word 文档，逐节点生成段落并填入文本；
-        5. 修正样式定义；
-        6. 应用格式规则；
-        7. 后处理（标题编号、引用超链接）；
-        8. 保存输出 .docx 文件。
-
     Args:
         md_path: Markdown 源文件路径。
         config_path: YAML 格式规范配置文件路径，为 None 时使用内置默认配置。
@@ -201,28 +118,16 @@ def md_to_docx(
     Returns:
         生成的 .docx 文件路径。
     """
-    ctx = FormatContext(
+    source = Source(
+        kind=SourceKind.MARKDOWN,
         md_path=md_path,
-        config_path=config_path or "",
+        config_path=config_path,
         save_dir=save_dir,
-        check=False,
+        presets=_presets_tuple(presets),
     )
-    _prepare_hooks(ctx, presets)
-
-    pipeline: list[PipelineStage] = [
-        LoadConfigStage(),
-        LoadMarkdownStage(),
-        MarkdownParseStage(),
-        TreeBuildingStage(),
-        DocumentCreationStage(),
-        StyleDefinitionFixStage(),
-        FormattingExecutionStage(),
-    ]
-
-    for stage in pipeline:
-        ctx = stage.process(ctx)
-
-    return _finalize_and_save(ctx, md_path, save_dir)
+    ctx = source.to_context()
+    _prepare_hooks(ctx, source.presets)
+    return run(flow_for(source.kind), ctx).output_path
 
 
 def _validate_jd_categories(json_path) -> None:
@@ -291,26 +196,15 @@ def json_to_docx(
     Returns:
         生成的 .docx 文件路径。
     """
-    ctx = FormatContext(
+    source = Source(
+        kind=SourceKind.JSON,
         json_path=json_path,
-        config_path=config_path or "",
+        config_path=config_path,
         save_dir=save_dir,
-        check=False,
+        presets=_presets_tuple(presets),
     )
+    ctx = source.to_context()
     # 先加载领域/预设：它们可能注册自定义 category，再据此做 jd 类别预检
-    _prepare_hooks(ctx, presets)
+    _prepare_hooks(ctx, source.presets)
     _validate_jd_categories(json_path)
-
-    pipeline: list[PipelineStage] = [
-        LoadConfigStage(),
-        TreeBuildingStage(),
-        TreeNormalizationStage(),
-        DocumentCreationStage(),
-        StyleDefinitionFixStage(),
-        FormattingExecutionStage(),
-    ]
-
-    for stage in pipeline:
-        ctx = stage.process(ctx)
-
-    return _finalize_and_save(ctx, json_path, save_dir)
+    return run(flow_for(source.kind), ctx).output_path

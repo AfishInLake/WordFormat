@@ -122,52 +122,27 @@ class TreeBuildingStage:
 
 
 class ParagraphAlignmentStage:
-    """展平树并对齐段落 pipline"""
+    """展平树并对齐段落 pipline（结构契约见 skeleton/structure.py）"""
 
     @staticmethod
     def _is_detached_table(node) -> bool:
         """原文档已有表格（exists）或 sync 忽略的表格不占用段落槽位。"""
-        value = getattr(node, "value", None)
-        if (
-            not isinstance(value, dict)
-            or value.get("category") != Category.TABLE_OBJECT
-        ):
-            return False
-        return bool(value.get("exists") or value.get("sync_skip"))
+        from wordformat.skeleton.structure import is_detached_table
+
+        return is_detached_table(node)
 
     def process(self, ctx: FormatContext) -> FormatContext:
         assert ctx.document is not None, "文档尚未加载"
-        nodes = self._flatten_tree_nodes(ctx.root_node)
-        # 表格节点（exists/sync_skip）不绑定段落，因此不参与 zip 计数
-        paragraph_nodes = [n for n in nodes if not self._is_detached_table(n)]
-        paragraphs = ctx.document.paragraphs
-        if len(paragraph_nodes) != len(paragraphs):
-            # 节点数不等于段落数时，zip 会静默错位：后面的节点整体前移，
-            # 导致 keywords_chinese/caption_figure/heading_level_* 等规则
-            # 被应用到错误段落（如正文被加“图1.1”前缀）。必须显式报错。
-            # 常见诱因：生成节点后更换了文档；或前端页面版本过旧
-            # （旧版会过滤 figure_image 占位节点）。
-            raise ValueError(
-                f"当前文档({len(paragraphs)} 段)与节点 JSON({len(paragraph_nodes)} 节点)不一致，"
-                "两者必须一一对应。可能是生成节点后又换过文档，"
-                "或页面版本过旧（旧版会过滤占位节点）。"
-                "请刷新页面后重新上传文档并点击「生成节点JSON」，再执行格式化。"
-            )
-        for node, para in zip(paragraph_nodes, paragraphs, strict=True):
-            node.paragraph = para
+        from wordformat.skeleton.structure import align_paragraphs
+
+        align_paragraphs(ctx.root_node, ctx.document.paragraphs)
         return ctx
 
     def _flatten_tree_nodes(self, root_node):
         """DFS 前序遍历展平树中所有节点（排除虚拟根节点），顺序与文档段落一致。"""
-        result = []
+        from wordformat.skeleton.structure import flatten_nodes
 
-        def dfs(node):
-            for child in node.children:
-                result.append(child)
-                dfs(child)
-
-        dfs(root_node)
-        return result
+        return flatten_nodes(root_node)
 
 
 class TreeNormalizationStage:
@@ -413,66 +388,52 @@ class FormattingExecutionStage:
         :param skip_children_categories: 子树不遍历的类别集合（None = 内置默认；[] = 全部遍历）
         """
         from wordformat.hooks import hooks
-        from wordformat.settings import DEFAULT_SKIP_CHILDREN_CATEGORIES
+        from wordformat.skeleton.structure import iter_nodes
 
         void_set = set(VOIDNODELIST if void_categories is None else void_categories)
-        skip_children_set = set(
-            DEFAULT_SKIP_CHILDREN_CATEGORIES
-            if skip_children_categories is None
-            else skip_children_categories
-        )
 
-        def traverse(node, parent_category=""):
-            category = (
-                node.value.get("category", "") if isinstance(node.value, dict) else ""
-            )
+        for node, category, parent_category in iter_nodes(
+            root_node, skip_children_categories=skip_children_categories
+        ):
+            if not hasattr(node, "check_format"):
+                continue
+            try:
+                # top 节点直接关联的 body_text 不参与格式化（如封面页、原创性声明等）
+                # 但间接关联的 body_text（作为 heading 子节点）正常格式化
+                is_top_direct_body_text = (
+                    parent_category == Category.TOP and category == Category.BODY_TEXT
+                )
+                if category not in void_set and not is_top_direct_body_text:
+                    node.load_config(config)
 
-            if hasattr(node, "check_format"):
-                try:
-                    # top 节点直接关联的 body_text 不参与格式化（如封面页、原创性声明等）
-                    # 但间接关联的 body_text（作为 heading 子节点）正常格式化
-                    is_top_direct_body_text = (
-                        parent_category == Category.TOP
-                        and category == Category.BODY_TEXT
-                    )
-                    if category not in void_set and not is_top_direct_body_text:
-                        node.load_config(config)
-
-                        if node.paragraph:
-                            # 先执行内容替换（check/format 两种模式均执行）
-                            node.apply_replace(document)
-                            # 节点格式化 hook：领域（题注编号注入）与预设都在此处理
-                            hooks.emit(
-                                "before_node_format",
-                                node=node,
-                                paragraph=node.paragraph,
-                                config=config,
-                                check=check,
-                            )
-                            if check:
-                                node.check_format(document)
-                            elif self.skip_comments:
-                                node.apply_style(document)
-                            else:
-                                node.apply_format(document)
-                            hooks.emit(
-                                "after_node_format",
-                                node=node,
-                                paragraph=node.paragraph,
-                                config=config,
-                                check=check,
-                            )
-                except Exception:
-                    # 裸 raise 保留原始 traceback；opt(exception=True) 让日志带栈
-                    logger.opt(exception=True).warning(f"节点格式化失败: {node!r}")
-                    raise
-
-            # 目录、附录、封面/声明等 skip_children 类别的子节点跳过格式化
-            if category not in skip_children_set:
-                for child in node.children:
-                    traverse(child, parent_category=category)
-
-        traverse(root_node)
+                    if node.paragraph:
+                        # 先执行内容替换（check/format 两种模式均执行）
+                        node.apply_replace(document)
+                        # 节点格式化 hook：领域（题注编号注入）与预设都在此处理
+                        hooks.emit(
+                            "before_node_format",
+                            node=node,
+                            paragraph=node.paragraph,
+                            config=config,
+                            check=check,
+                        )
+                        if check:
+                            node.check_format(document)
+                        elif self.skip_comments:
+                            node.apply_style(document)
+                        else:
+                            node.apply_format(document)
+                        hooks.emit(
+                            "after_node_format",
+                            node=node,
+                            paragraph=node.paragraph,
+                            config=config,
+                            check=check,
+                        )
+            except Exception:
+                # 裸 raise 保留原始 traceback；opt(exception=True) 让日志带栈
+                logger.opt(exception=True).warning(f"节点格式化失败: {node!r}")
+                raise
 
     def process(self, ctx: FormatContext) -> FormatContext:
         # 两种模式都重置：apply 路径的页眉页脚锚定批注也会累加全局统计，
@@ -553,4 +514,41 @@ class DocumentSavingStage:
         ctx.document.save(str(out_path))
         logger.info(f"保存文件到 {out_path}")
         ctx.output_path = str(out_path)
+        return ctx
+
+
+def _finalize_and_save(ctx: FormatContext, source_path: str, save_dir: str) -> str:
+    """保存前 hook + 兜底输出到「<源文件名>--生成版.docx」，返回输出路径。
+
+    md / jd 生成路径共用，保证对外文件命名约定只有一处定义。
+    """
+    from wordformat.hooks import hooks
+
+    # 保存前 hook：编号/超链接/页眉页脚/页边距与预设统一在此执行
+    hooks.emit(
+        "before_document_save",
+        document=ctx.document,
+        config=ctx.config_model,
+        ctx=ctx,
+        check=False,
+    )
+
+    ensure_directory_exists(save_dir)
+    filename = get_file_name(source_path)
+    out_path = Path(save_dir) / f"{filename}--生成版.docx"
+    if ctx.document is None:
+        raise RuntimeError("文档尚未加载，无法保存")
+    ctx.document.save(str(out_path))
+    logger.info(f"保存文件到 {out_path}")
+    return str(out_path)
+
+
+class GeneratedDocumentSavingStage:
+    """保存从零生成的文档（md / jd 共用），输出「<源文件名>--生成版.docx」。"""
+
+    def process(self, ctx: FormatContext) -> FormatContext:
+        source_path = ctx.md_path or ctx.json_path
+        if not isinstance(source_path, str):
+            raise RuntimeError("生成文档缺少源路径")
+        ctx.output_path = _finalize_and_save(ctx, source_path, ctx.save_dir)
         return ctx

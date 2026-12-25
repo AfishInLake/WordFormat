@@ -271,12 +271,6 @@ class DocumentCreationStage:
 
     @staticmethod
     def _flatten_tree_nodes(root_node: FormatNode) -> list[FormatNode]:
-        result: list[FormatNode] = []
+        from wordformat.skeleton.structure import flatten_nodes
 
-        def dfs(node):
-            for child in node.children:
-                result.append(child)
-                dfs(child)
-
-        dfs(root_node)
-        return result
+        return flatten_nodes(root_node)

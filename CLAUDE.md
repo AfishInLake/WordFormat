@@ -91,6 +91,15 @@ Pre-commit runs on `pre-commit` and `pre-push` stages, configured in `.pre-commi
 
 ## Architecture: core data flow
 
+**Skeleton** (`skeleton/`, 四个名词 + 一个动词): all pipelines are expressed against one explicit framework:
+- `Source` (`skeleton/source.py`) — input-source contract (`SourceKind.DOCX_JSON` / `MARKDOWN` / `JSON`) → `FormatContext`.
+- `Structure` (`skeleton/structure.py`) — tree contract: `flatten_nodes`, `iter_nodes`, `align_paragraphs` (position-based 1:1 binding, raises `StructureMismatchError`).
+- `Rule` (`skeleton/rule.py`) — rule-node protocol + `run_rules` dispatch (`FormatNode` is the built-in implementation).
+- `Adapter` (`skeleton/adapter.py`) — unified extension assembly: `BuiltinAdapter`, `DomainAdapter`, `PresetAdapter`, installed in order by `assemble()`.
+- `run(flow, ctx)` (`skeleton/flow.py`) — declarative pipeline execution; every entry's stage list lives only in `pipeline/flows.py`.
+
+Entry functions in `pipeline/orchestrate.py` only build a `Source`, assemble adapters, and call `run(flow_for(source.kind), ctx)`. New features should plug into one of the five skeleton points instead of hand-assembling stage lists or adding a sixth extension mechanism.
+
 The tool operates in two phases that are intentionally separated so users can inspect and manually adjust the intermediate JSON before applying formatting:
 
 ```
@@ -125,8 +134,10 @@ wordf gj (generate JSON)          wordf cf / wordf af (check/apply format)
 | `src/wordformat/cli.py` | CLI entry point (`gj`/`cf`/`af`/`tree`/`config`/`startapi` subcommands) |
 | `src/wordformat/classify/tag.py` | Classification entry point: loads doc, calls `DocxBase`, returns JSON |
 | `src/wordformat/base.py` | `DocxBase`: docx loading + ONNX batch inference + domain postprocess dispatch (`get_postprocess(domain)`, unregistered domain skips) |
-| `src/wordformat/pipeline/stages.py` | Orchestrator: tree flattening, position-based paragraph matching, text replace, emits hook events, calls check/apply on each node |
-| `src/wordformat/pipeline/orchestrate.py` | Top-level orchestration: `auto_format_thesis_document()`; assembles builtin handlers, document domain, presets into the hook registry |
+| `src/wordformat/skeleton/` | Explicit framework: `Source` / `Structure` / `Rule` / `Adapter` / `Flow` + `run(flow, ctx)` |
+| `src/wordformat/pipeline/flows.py` | The single declaration site for every entry's stage list (`DOCX_JSON_FLOW`, `MARKDOWN_FLOW`, `JSON_FLOW`) |
+| `src/wordformat/pipeline/stages.py` | Pipeline stages: delegates tree flatten/alignment/traversal to `skeleton.structure`, emits hook events, calls check/apply on each node, saves documents |
+| `src/wordformat/pipeline/orchestrate.py` | Thin entry points (`auto_format_thesis_document`, `md_to_docx`, `json_to_docx`): build `Source`, assemble `default_adapters`, call `run(flow_for(kind), ctx)` |
 | `src/wordformat/hooks.py` | `HookRegistry`: event registration / emitting / unregister; events `on_tree_normalize`, `on_format_begin`, `before_node_format`, `after_node_format`, `on_summary_build`, `before_document_save`, `on_comment` |
 | `src/wordformat/handlers.py` | Builtin (domain-agnostic) mechanisms registered as `builtin.post_process` / `builtin.header_footer` |
 | `src/wordformat/domains/` | Document-domain registry (`@register_domain` / `load_domain` / auto-discovery via pkgutil) and domain assemblies. A domain is a self-contained package: `domains/thesis/` = entry (`__init__.py`: `register_handlers` hook callbacks) + `rules/` (domain nodes) + `postprocess.py` (classification chain, registers via `register_postprocess`). Frame-side dispatch: `domains/postprocess.py` (classification) + `structure/registry.py` (nodes) |
