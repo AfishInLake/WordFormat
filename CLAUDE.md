@@ -10,7 +10,10 @@ WordFormat is a Python CLI tool that checks and auto-corrects formatting in acad
 
 ## Git conventions
 
-- **不要添加 `Co-Authored-By` 到 commit message 中。**
+- **双分支模型（`dev` 开发、`master` 发布）**：日常功能/修复/重构/文档分支一律从最新 `dev` 切出（`feature/*`、`fix/*`、`refactor/*`、`chore/*`），PR 目标分支为 `dev`；`master` 只接受 `dev` 或 `hotfix/*` 的 PR。禁止直接在 `master`/`dev` 上做非合并 commit（本地 `commit-msg` 钩子已拦截）。
+- **合并方式**：`master` 和 `dev` 的 PR 只允许 **Create a merge commit**（GitHub Ruleset 禁 Squash / Rebase），严禁 `git merge -s ours` 同步分支；同步 `master` 回 `dev` 用普通 `git merge origin/master`。合并后删除源分支。
+- **不要添加 `Co-Authored-By` 到 commit message 中。** Commit 首行格式为 `<type>(<scope>): <简述>`（type 限 `feat/fix/refactor/docs/style/test/chore/perf/build/ci/revert`，冒号后空格可选，首行 ≤100 字符），由本地钩子强制检查。
+- **从 `master` 误切分支**：尚未 commit 时直接 `git switch -c feature/xxx origin/dev`；已 commit 时用 `git rebase --onto origin/dev origin/master` 移植到 `dev`（或向 `dev` merge），PR 目标改为 `dev`。完整细则见 `docs/contributing.md`。
 
 ## Build & test commands
 
@@ -64,9 +67,10 @@ pip install -e ".[dev]"         # everything (test, pre-commit, ruff, pyinstalle
 
 ## Pre-commit hooks
 
-Pre-commit runs on `pre-commit` and `pre-push` stages, configured in `.pre-commit-config.yaml`:
+Pre-commit runs on `pre-commit`, `commit-msg` and `pre-push` stages, configured in `.pre-commit-config.yaml` (install `commit-msg` via `pre-commit install --hook-type commit-msg` or `make install`):
 
 - **sync-version** — mirrors `pyproject.toml` version into `_version.py`
+- **check-git-commit-rules** — `commit-msg` stage: blocks non-merge commits directly on `master`/`dev`, enforces Conventional Commits header, rejects `Co-Authored-By` (`scripts/check_git_commit_rules.py`)
 - **end-of-file-fixer** / **trailing-whitespace** / **debug-statements** / **check-yaml** / **pretty-format-json** — standard fixers
 - **pyupgrade** — auto-modernizes Python syntax (`--py3-plus`)
 - **ruff** — lint + format (auto-fix)

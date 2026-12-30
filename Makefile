@@ -45,6 +45,7 @@ install:
 	fi
 	@echo "Installing pre-commit hooks..."
 	@.venv/bin/pre-commit install 2>/dev/null || .venv/Scripts/pre-commit.exe install 2>/dev/null || echo "pre-commit install skipped (not found)"
+	@.venv/bin/pre-commit install --hook-type commit-msg 2>/dev/null || .venv/Scripts/pre-commit.exe install --hook-type commit-msg 2>/dev/null || echo "commit-msg hook install skipped (not found)"
 	@echo "Development environment ready!"
 
 ## build-ui: Build Vue UI and copy dist to api/static

@@ -166,7 +166,7 @@ wordf list-presets
 - [配置文件说明](https://github.com/AfishInLake/WordFormat/blob/master/docs/configuration.md) - 格式规范配置项和自定义配置方法
 - [Markdown 转 Word](https://github.com/AfishInLake/WordFormat/blob/master/docs/md-to-docx.md) - Markdown → Docx 转换功能介绍与使用说明
 - [常见问题](https://github.com/AfishInLake/WordFormat/blob/master/docs/faq.md) - 常见问题及解决方案
-- [贡献指南](https://github.com/AfishInLake/WordFormat/blob/master/docs/contributing.md) - 如何为项目贡献代码和文档
+- [贡献指南](https://github.com/AfishInLake/WordFormat/blob/master/docs/contributing.md) - 如何为项目贡献代码和文档，以及分支模型、Commit 规范与自动限制
 - [规则处理器指南](https://github.com/AfishInLake/WordFormat/blob/master/docs/rule-handler-guide.md) - 如何新增/自定义格式规则节点
 
 ## Star History
