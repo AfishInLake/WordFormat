@@ -1,7 +1,4 @@
-#! /usr/bin/env python
-# @Time    : 2026/7/7 12:30
-# @Author  : afish
-# @File    : Structure.py
+"""流水线运行上下文（各阶段共享的数据）与阶段协议。"""
 
 from dataclasses import dataclass, field
 from pathlib import Path

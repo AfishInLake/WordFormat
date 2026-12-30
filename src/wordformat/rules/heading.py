@@ -35,6 +35,8 @@ class HeadingLevel1Node(_HeadingChecks, FormatNode):
                 "builtin_style_name": "Heading 1",
                 # 段前分页：true=分页，false=强制不分页，null=不检查不修改（默认）
                 "page_break_before": None,
+                # 首个一级标题豁免段前分页检查/应用（论文首章紧跟目录分节符，不宜再分页）
+                "page_break_skip_first": False,
             },
             "font": {
                 "chinese_font_name": "黑体",
@@ -44,6 +46,14 @@ class HeadingLevel1Node(_HeadingChecks, FormatNode):
             },
         },
     )
+
+    def _para_checks_to_skip(self) -> set[str]:
+        skip = super()._para_checks_to_skip()
+        if getattr(self, "is_first_heading_l1", False) and getattr(
+            self.pydantic_config, "page_break_skip_first", False
+        ):
+            skip.add("page_break_before")
+        return skip
 
 
 @register(Category.HEADING_LEVEL_2, level=2)
